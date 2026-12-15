@@ -1,0 +1,14 @@
+{
+  "name": "baoclient-downloads",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "dl.bytegame.net", "custom_domain": true }],
+  "assets": {
+    "directory": "../../.build/mirror/static",
+    "binding": "ASSETS",
+    "run_worker_first": false
+  },
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "baoclient-downloads" }]
+}

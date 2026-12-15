@@ -4,10 +4,22 @@ import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:baoclient/updates.dart';
+import 'package:baocode/update/update_signature.dart' show UpdateSignature;
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+class _CountingUpdates extends ClientUpdates {
+  _CountingUpdates(super.directory) : super(mode: UpdateMode.automatic);
+
+  int checks = 0;
+
+  @override
+  Future<void> check() async {
+    checks++;
+  }
+}
 
 void main() {
   const name = 'BaoClient-0.2.0-windows-x64-setup.exe';
@@ -67,6 +79,113 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
+  final seed = UpdateSignature.generateSeed();
+  final publicKey = UpdateSignature.publicKeyOf(seed);
+  String signed(String text) => jsonEncode({
+    'payload': text,
+    'signature': UpdateSignature.sign(payload: utf8.encode(text), seed: seed),
+  });
+
+  ClientUpdates mirrored(http.Response Function(Uri) handler) {
+    final service = ClientUpdates(
+      dir,
+      mode: UpdateMode.automatic,
+      useMirror: true,
+      publicKey: publicKey,
+      version: '0.1.0',
+      abi: Abi.windowsX64,
+      clientFactory: () => MockClient((request) async {
+        requests.add(request.url);
+        return handler(request.url);
+      }),
+    );
+    addTearDown(service.dispose);
+    return service;
+  }
+
+  test('mirror serves metadata and verified assets without a GitHub request', () async {
+    final manifest = signed(
+      '  ${jsonEncode(data).replaceFirst('Better pairing', '配对').replaceFirst(hash, hash.toUpperCase())}\n',
+    );
+    final service = mirrored(
+      (uri) => uri.path == '/latest.json'
+          ? http.Response.bytes(utf8.encode(manifest), 200)
+          : http.Response(payload, 200),
+    );
+    await service.check();
+    expect(service.status, UpdateStatus.ready);
+    expect(requests.map((u) => u.toString()), [
+      'https://$updateHost/latest.json',
+      'https://$updateHost/releases/v0.2.0/$name?sha256=$hash',
+    ]);
+  });
+
+  test('a missing or invalid mirror manifest falls back to GitHub', () async {
+    for (final bad in [
+      '[]',
+      '<html>',
+      jsonEncode(data),
+      signed(jsonEncode([release(missing: true)])),
+      signed(jsonEncode([release(), release()])),
+      signed('[]'),
+      signed('not JSON'),
+    ]) {
+      requests.clear();
+      final service = mirrored(
+        (uri) =>
+            http.Response(uri.host == updateHost ? bad : jsonEncode(data), 200),
+      );
+      service.setMode(UpdateMode.manual);
+      await service.check();
+      expect(service.status, UpdateStatus.available);
+      expect(requests.map((u) => u.host), [updateHost, 'api.github.com']);
+    }
+  });
+
+  test('tampered signed payload bypasses mirror downloads', () async {
+    final tampered = signed(jsonEncode(data))
+        .replaceFirst('Better pairing', 'Changed');
+    final service = mirrored(
+      (uri) => http.Response(switch (uri.host) {
+        updateHost => tampered,
+        'api.github.com' => jsonEncode(data),
+        _ => payload,
+      }, 200),
+    );
+    await service.check();
+    expect(service.status, UpdateStatus.ready);
+    expect(service.release!.notes, contains('Better pairing'));
+    expect(requests.map((u) => u.host), [
+      updateHost,
+      'api.github.com',
+      'github.com',
+    ]);
+  });
+
+  test('corrupt CDN data triggers a fresh GitHub checksum lookup', () async {
+    final manifest = signed(jsonEncode(data).replaceFirst(hash, '0' * 64));
+    final service = mirrored((uri) {
+      if (uri.path == '/latest.json') return http.Response(manifest, 200);
+      if (uri.host == 'api.github.com') {
+        return http.Response(jsonEncode(data), 200);
+      }
+      return http.Response(uri.host == updateHost ? 'incorrect' : payload, 200);
+    });
+    service.setMode(UpdateMode.manual);
+    await service.check();
+    expect(service.status, UpdateStatus.available);
+    await service.download();
+    expect(service.status, UpdateStatus.ready);
+    expect(requests.map((u) => u.host), [
+      updateHost,
+      updateHost,
+      'api.github.com',
+      'github.com',
+    ]);
+    expect(File('${dir.path}/$name').readAsBytesSync(), bytes);
+    expect(dir.listSync(), hasLength(1));
+  });
+
   test('selects stable semver and exact platform, including Universal', () {
     for (final entry in {
       Abi.windowsX64: 'windows-x64-setup.exe',
@@ -88,6 +207,25 @@ void main() {
       expect(item.installer!.name, file);
       expect(item.tag, '0.10.0');
     }
+  });
+
+  testWidgets('checks immediately and every 30 minutes until disabled', (
+    tester,
+  ) async {
+    final service = _CountingUpdates(dir);
+    addTearDown(service.dispose);
+    service.start();
+    service.start();
+    expect(service.checks, 1);
+    await tester.pump(const Duration(minutes: 29, seconds: 59));
+    expect(service.checks, 1);
+    await tester.pump(const Duration(seconds: 1));
+    expect(service.checks, 2);
+    await tester.pump(const Duration(minutes: 30));
+    expect(service.checks, 3);
+    service.setMode(UpdateMode.none);
+    await tester.pump(const Duration(minutes: 30));
+    expect(service.checks, 3);
   });
 
   test('auto downloads once, verifies and reuses package', () async {

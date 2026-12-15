@@ -103,7 +103,11 @@ Windows 将控制端密钥保存在凭据管理器的 `baoclient/link-v2` 条目
 
 ## 更新
 
-**设置 → 更新** 会展示 [GitHub Releases](https://github.com/jozhn/baoclient/releases) 的更新说明。默认在启动时和每 6 小时检查一次，自动下载适合本机的安装包并校验 SHA-256。准备好更新时，打开下载目录，退出 BaoClient 后手动安装。选择 **仅手动检查** 可自行决定何时检查与下载，选择 **关闭** 可停用检查。
+**设置 → 更新** 会展示 [GitHub Releases](https://github.com/jozhn/baoclient/releases) 的更新说明。BaoClient 默认在启动时立即检查更新，之后每 30 分钟检查一次，发现新版本时自动下载适合本机的安装包。
+
+BaoClient 优先使用 `dl.bytegame.net` 镜像，先验证更新清单的 Ed25519 签名，再按清单中的 SHA-256 校验安装包。镜像不可用或验证失败时，BaoClient 会直接从 GitHub 获取版本信息、安装包和 SHA-256 校验值。
+
+准备好更新时，打开下载目录，退出 BaoClient 后手动安装。选择 **仅手动检查** 可自行决定何时检查与下载，选择 **关闭** 可停用检查。
 
 ## 从源码构建
 

@@ -103,7 +103,11 @@ On Windows, closing the window keeps BaoClient connected in the system tray. Sel
 
 ## Updates
 
-**Settings → Updates** shows release notes from [GitHub Releases](https://github.com/jozhn/baoclient/releases). By default BaoClient checks at startup and every six hours, downloads the installer for your platform and verifies its SHA-256 checksum. Open the download folder, quit BaoClient and run the installer when ready. Choose **Check manually** to check and download on demand, or **Off** to disable checks.
+**Settings → Updates** shows release notes from [GitHub Releases](https://github.com/jozhn/baoclient/releases). By default BaoClient checks at startup and every 30 minutes, then downloads the installer for your platform when an update is available.
+
+BaoClient first checks the `dl.bytegame.net` mirror. It verifies the update manifest’s Ed25519 signature and checks the installer’s SHA-256 against the signed manifest. If the mirror is unavailable or verification fails, BaoClient gets the release and its SHA-256 checksum directly from GitHub.
+
+Open the download folder, quit BaoClient and run the installer when ready. Choose **Check manually** to check and download on demand, or **Off** to disable checks.
 
 ## Build from source
 

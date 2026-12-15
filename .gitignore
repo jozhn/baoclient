@@ -1,4 +1,6 @@
 .build/
+.wrangler/
+__pycache__/
 build/
 .dart_tool/
 .flutter-plugins-dependencies

@@ -212,6 +212,7 @@ class Controller extends ChangeNotifier {
   late final updates = ClientUpdates(
     Directory('${store.file.parent.path}/updates'),
     mode: store.updateMode,
+    useMirror: true,
     lastChecked: store.lastChecked,
     onChecked: (time) {
       store.lastChecked = time;

@@ -141,8 +141,8 @@ extension _InfoPages on _SettingsViewState {
       return SettingsPage(
         title: title(_Section.updates),
         description: tr(
-          'BaoClient 会在 GitHub 上检查新版本。',
-          'BaoClient checks GitHub for new releases.',
+          '优先使用 $updateHost 镜像，验证更新清单的签名和安装包的 SHA-256。镜像不可用或验证失败时改用 GitHub。',
+          'BaoClient verifies the manifest signature and installer SHA-256 from the $updateHost mirror. If the mirror is unavailable or verification fails, it uses GitHub.',
         ),
         children: [
           SettingsCard(
@@ -167,8 +167,8 @@ extension _InfoPages on _SettingsViewState {
               SettingsRow(
                 label: tr('更新方式', 'Update mode'),
                 description: tr(
-                  '自动模式在启动时和每 6 小时检查一次，下载后由你安装。',
-                  'Automatic checks run at startup and every 6 hours. You choose when to install.',
+                  '自动模式在启动时立即检查，之后每 30 分钟检查一次，下载后由你安装。',
+                  'Automatic checks run at startup and every 30 minutes. You choose when to install.',
                 ),
                 trailing: SettingsDropdown(
                   current: options[service.mode]!,

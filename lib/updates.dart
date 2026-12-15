@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:baocode/update/update_settings.dart';
+import 'package:baocode/update/update_signature.dart' show UpdateSignature;
 import 'package:baocode/update/version.dart' show AppVersion;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -13,6 +14,8 @@ import 'package:http/http.dart' as http;
 export 'package:baocode/update/update_settings.dart' show UpdateMode;
 
 const repository = 'https://github.com/jozhn/baoclient';
+const updateHost = 'dl.bytegame.net';
+const mirrorPublicKey = '8o0pVo6qmrp9Kxmj0QWF8vzqI6VCDOY3wgNTslB7uUI=';
 const appVersion = String.fromEnvironment('FLUTTER_BUILD_NAME');
 const buildNumber = String.fromEnvironment('FLUTTER_BUILD_NUMBER');
 
@@ -33,7 +36,16 @@ enum UpdateStatus {
 }
 
 class Release {
-  Release._(this.version, this.tag, this.notes, this.installer, this.hasSums);
+  Release._(
+    this.version,
+    this.tag,
+    this.notes,
+    this.installer,
+    this.hasSums,
+    this.fromMirror,
+  );
+
+  final bool fromMirror;
 
   final AppVersion version;
   final String tag;
@@ -44,6 +56,8 @@ class Release {
   String get url => '$repository/releases/tag/$tag';
   Uri asset(String name) =>
       Uri.parse('$repository/releases/download/$tag/$name');
+  Uri mirrorAsset(String name, String hash) =>
+      Uri.https(updateHost, '/releases/$tag/$name', {'sha256': hash});
 
   // Use the exact names produced by tool/package_*. Never derive a local
   // path or download origin from an arbitrary asset URL.
@@ -62,7 +76,11 @@ class Release {
     };
   }
 
-  static Release? latest(List<dynamic> items, Abi abi) {
+  static Release? latest(
+    List<dynamic> items,
+    Abi abi, {
+    bool fromMirror = false,
+  }) {
     Release? newest;
     for (final item in items.whereType<Map>()) {
       if (item['draft'] != false || item['prerelease'] != false) continue;
@@ -88,6 +106,7 @@ class Release {
             ? (name: name, size: size, digest: digest as String?)
             : null,
         assets.containsKey('SHA256SUMS.txt'),
+        fromMirror,
       );
     }
     return newest;
@@ -102,12 +121,16 @@ class ClientUpdates extends ChangeNotifier {
     this.onChecked,
     this.version = appVersion,
     this.clientFactory = http.Client.new,
+    this.useMirror = false,
+    this.publicKey = mirrorPublicKey,
     Abi? abi,
   }) : abi = abi ?? Abi.current();
 
   final Directory directory;
   final Abi abi;
   final String version;
+  final bool useMirror;
+  final String publicKey;
   final http.Client Function() clientFactory;
   final void Function(DateTime)? onChecked;
   DateTime? lastChecked;
@@ -123,7 +146,7 @@ class ClientUpdates extends ChangeNotifier {
 
   void start() {
     if (mode != UpdateMode.automatic || _timer != null) return;
-    _timer = Timer.periodic(const Duration(hours: 6), (_) => check());
+    _timer = Timer.periodic(const Duration(minutes: 30), (_) => check());
     unawaited(check());
   }
 
@@ -156,27 +179,76 @@ class ClientUpdates extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<void> check() => _run((client) async {
-    _set(UpdateStatus.checking);
+  Future<Release?> _latest(http.Client client) async {
+    if (useMirror) {
+      try {
+        final data = await _read(
+          client,
+          Uri.https(updateHost, '/latest.json'),
+        ).timeout(const Duration(seconds: 8));
+        final release = _signedRelease(data);
+        if (release != null &&
+            (release.version <= AppVersion.parse(version) ||
+                _validDigest(release.installer?.digest))) {
+          return release;
+        }
+      } catch (_) {
+        // A missing, invalid or unreachable mirror must not block GitHub.
+        _ensureActive(client);
+      }
+    }
+    return _githubLatest(client);
+  }
+
+  Release? _signedRelease(String data) {
+    final envelope = jsonDecode(data) as Map;
+    final payload = envelope['payload'] as String;
+    if (!UpdateSignature.verify(
+      payload: utf8.encode(payload),
+      signature: envelope['signature'] as String,
+      publicKey: publicKey,
+    )) {
+      return null;
+    }
+    final items = jsonDecode(payload) as List;
+    if (items.length != 1) return null;
+    return Release.latest(items, abi, fromMirror: true);
+  }
+
+  Future<Release?> _githubLatest(http.Client client) async {
     final data = await _read(
       client,
       Uri.https('api.github.com', '/repos/jozhn/baoclient/releases', {
         'per_page': '30',
       }),
     );
-    final latest = Release.latest(jsonDecode(data) as List, abi);
+    return Release.latest(jsonDecode(data) as List, abi);
+  }
+
+  Future<void> check() => _run((client) async {
+    _set(UpdateStatus.checking);
+    final latest = await _latest(client);
     _ensureActive(client);
-    release = latest;
     lastChecked = DateTime.now();
     onChecked?.call(lastChecked!);
+    return _resolve(client, latest, download: mode == UpdateMode.automatic);
+  });
+
+  Future<UpdateStatus> _resolve(
+    http.Client client,
+    Release? latest, {
+    required bool download,
+  }) async {
+    _ensureActive(client);
+    release = latest;
     if (latest == null) return UpdateStatus.empty;
     if (latest.version <= AppVersion.parse(version)) {
       return UpdateStatus.current;
     }
     if (latest.installer == null) return UpdateStatus.unsupported;
-    if (mode == UpdateMode.manual) return UpdateStatus.available;
+    if (!download) return UpdateStatus.available;
     return _download(client, latest);
-  });
+  }
 
   Future<void> download() async {
     if (status == UpdateStatus.available) {
@@ -226,7 +298,9 @@ class ClientUpdates extends ChangeNotifier {
         throw UpdateStatus.rateLimited;
       }
       final location = response.headers['location'];
-      if (!response.isRedirect || location == null) break;
+      if (uri.host == updateHost || !response.isRedirect || location == null) {
+        break;
+      }
       uri = uri.resolve(location);
       if (uri.scheme != 'https' ||
           uri.userInfo.isNotEmpty ||
@@ -251,10 +325,13 @@ class ClientUpdates extends ChangeNotifier {
     return utf8.decode(bytes.takeBytes());
   }
 
+  static bool _validDigest(String? digest) =>
+      digest != null && RegExp(r'^sha256:[0-9a-fA-F]{64}$').hasMatch(digest);
+
   Future<String> _hash(http.Client client, Release release) async {
     final package = release.installer!;
     if (package.digest case final digest?) {
-      if (RegExp(r'^sha256:[0-9a-fA-F]{64}$').hasMatch(digest)) {
+      if (_validDigest(digest)) {
         return digest.substring(7).toLowerCase();
       }
     } else if (release.hasSums) {
@@ -283,17 +360,53 @@ class ClientUpdates extends ChangeNotifier {
         (await sha256.bind(f.openRead()).first).toString() == expected;
 
     if (await file.exists() && await verified(file)) return UpdateStatus.ready;
+    if (release.fromMirror) {
+      try {
+        return await _receive(
+          client,
+          release.mirrorAsset(package.name, expected),
+          package.size,
+          file,
+          verified,
+        );
+      } on FileSystemException {
+        rethrow;
+      } catch (_) {
+        _ensureActive(client);
+        percent = 0;
+        notifyListeners();
+        // Re-resolve the release and checksum from the fallback source.
+        return _resolve(client, await _githubLatest(client), download: true);
+      }
+    }
+    return _receive(
+      client,
+      release.asset(package.name),
+      package.size,
+      file,
+      verified,
+    );
+  }
+
+  Future<UpdateStatus> _receive(
+    http.Client client,
+    Uri source,
+    int size,
+    File file,
+    Future<bool> Function(File) verified,
+  ) async {
+    _ensureActive(client);
     final temp = await directory.createTemp('partial-');
     try {
       final partial = File('${temp.path}/package.part');
-      final stream = await _get(client, release.asset(package.name));
+      final stream = await _get(client, source);
       var received = 0;
       await stream
           .map((chunk) {
             _ensureActive(client);
             received += chunk.length;
-            if (received > package.size) throw UpdateStatus.corrupt;
-            final next = received * 100 ~/ package.size;
+            if (received > size) throw UpdateStatus.corrupt;
+            final next = received * 100 ~/ size;
             if (percent != next) {
               percent = next;
               notifyListeners();
@@ -301,7 +414,7 @@ class ClientUpdates extends ChangeNotifier {
             return chunk;
           })
           .pipe(partial.openWrite());
-      if (!await verified(partial)) return UpdateStatus.corrupt;
+      if (!await verified(partial)) throw UpdateStatus.corrupt;
       _ensureActive(client);
       await partial.rename(file.path);
       return UpdateStatus.ready;
