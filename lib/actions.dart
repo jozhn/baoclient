@@ -128,27 +128,6 @@ Future<void> panel(BuildContext ctx, String title, Widget child) =>
         child: child,
       ),
     );
-Future<void> extensions(BuildContext context, Controller c) async {
-  final data = await c.call(LinkMethods.extensions);
-  if (context.mounted) {
-    await panel(
-      context,
-      ui('Claude Code 扩展'),
-      ListView(
-        children: [
-          if ((data['items'] as List).isEmpty)
-            ControlRow(title: Text(ui('暂无扩展'))),
-          for (final item in data['items'])
-            ControlRow(
-              title: Text('${item['name']}   ·   ${item['kind']}'),
-              subtitle: Text('${item['scope']}   ${item['description'] ?? ''}'),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 typedef ShowPanel = Future<void> Function(BuildContext, String, Widget);
 Future<void> files(
   BuildContext context,

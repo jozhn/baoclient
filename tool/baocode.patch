@@ -697,3 +697,186 @@ index ad73b82..d704974 100644
                    const SizedBox(width: 6),
                    Expanded(
                      child: Text(
+diff --git a/lib/customize/customize_view.dart b/lib/customize/customize_view.dart
+index e965111..3905c9e 100644
+--- a/lib/customize/customize_view.dart
++++ b/lib/customize/customize_view.dart
+@@ -64,7 +64,7 @@ extension CustomizationKindLabels on CustomizationKind {
+   };
+ }
+
+-extension on CustomizationScope {
++extension CustomizationScopeLabels on CustomizationScope {
+   String label(AppLocalizations l10n) => switch (this) {
+     CustomizationScope.user => l10n.customizeScopeUser,
+     CustomizationScope.synced => l10n.customizeScopeSynced,
+@@ -1236,6 +1236,8 @@ class _HeaderSvgButton extends StatelessWidget {
+   );
+ }
+
++typedef CustomizeChip = _Chip;
++
+ class _Chip extends StatelessWidget {
+   const _Chip({
+     required this.child,
+@@ -1289,11 +1291,21 @@ class _Chip extends StatelessWidget {
+   );
+ }
+
++Widget readOnlyCustomization(Customization item, VoidCallback onOpen) =>
++    _ItemRow(
++      item: item,
++      onOpen: onOpen,
++      menu: () => const [],
++      readOnly: true,
++      dimmed: item.enabled == false,
++    );
++
+ class _ItemRow extends StatelessWidget {
+   const _ItemRow({
+     required this.item,
+     required this.onOpen,
+     required this.menu,
++    this.readOnly = false,
+     this.selected = false,
+     this.status,
+     this.toggle,
+@@ -1306,6 +1318,7 @@ class _ItemRow extends StatelessWidget {
+   final Customization item;
+   final VoidCallback onOpen;
+   final List<SidebarMenuItem> Function() menu;
++  final bool readOnly;
+   final bool selected;
+
+   /// An MCP server's: whether it answers.
+@@ -1339,7 +1352,9 @@ class _ItemRow extends StatelessWidget {
+         builder: (context, hovered) => GestureDetector(
+           behavior: HitTestBehavior.opaque,
+           onTap: onOpen,
+-          onSecondaryTapUp: (details) => menuState.open(details.globalPosition),
++          onSecondaryTapUp: readOnly
++              ? null
++              : (details) => menuState.open(details.globalPosition),
+           child: Container(
+             color: selected
+                 ? themeColors['list.inactiveSelectionBackground']
+@@ -1443,12 +1458,13 @@ class _ItemRow extends StatelessWidget {
+                   toggle,
+                   const SizedBox(width: 10),
+                 ],
+-                SidebarIconButton(
+-                  icon: Icons.more_horiz_rounded,
+-                  tooltip: l10n.sidebarMoreActions,
+-                  size: 22,
+-                  onTap: menuState.open,
+-                ),
++                if (!readOnly)
++                  SidebarIconButton(
++                    icon: Icons.more_horiz_rounded,
++                    tooltip: l10n.sidebarMoreActions,
++                    size: 22,
++                    onTap: menuState.open,
++                  ),
+               ],
+             ),
+           ),
+diff --git a/lib/search/search_palette.dart b/lib/search/search_palette.dart
+index 7ee7090..29b6b40 100644
+--- a/lib/search/search_palette.dart
++++ b/lib/search/search_palette.dart
+@@ -91,8 +91,10 @@ Future<void> showSearchPalette(
+         picked = run;
+         Navigator.of(context).pop();
+       },
+-      onOpenAgent: onOpenAgent,
+-      onFindInAgent: onFindInAgent,
++      onOpenAgent: (agent) => onOpenAgent(agent as AgentThread),
++      onFindInAgent: onFindInAgent == null
++          ? null
++          : (agent, query) => onFindInAgent(agent as AgentThread, query),
+       onOpenFile: onOpenFile,
+       onRunAction: onRunAction,
+     ),
+@@ -118,7 +120,7 @@ class SearchPalette extends StatefulWidget {
+   });
+
+   /// The agents to find, the most recent first.
+-  final List<AgentThread> agents;
++  final List<PaletteAgent> agents;
+   final ConversationSearch conversations;
+
+   /// The current project's files; none without a project.
+@@ -132,11 +134,11 @@ class SearchPalette extends StatefulWidget {
+
+   /// What was picked, to run once the palette has closed.
+   final ValueChanged<VoidCallback> onPick;
+-  final ValueChanged<AgentThread> onOpenAgent;
++  final ValueChanged<PaletteAgent> onOpenAgent;
+
+   /// Opens an agent where its conversation says what was searched for (a
+   /// hit in what was said): [onOpenAgent] when null.
+-  final void Function(AgentThread thread, String query)? onFindInAgent;
++  final void Function(PaletteAgent thread, String query)? onFindInAgent;
+   final ValueChanged<String> onOpenFile;
+   final ValueChanged<PaletteAction> onRunAction;
+
+@@ -256,7 +258,7 @@ class _SearchPaletteState extends State<SearchPalette> {
+     final open = <String, ConversationHit>{};
+     for (final thread in widget.agents) {
+       final id = thread.id ?? '#${identityHashCode(thread)}';
+-      if (!thread.isOpen) continue;
++      if (thread is! AgentThread || !thread.isOpen) continue;
+       if (findIn(id, sessionText(thread.session), query) case final hit?) {
+         open[id] = hit;
+       }
+@@ -385,7 +387,7 @@ class _SearchPaletteState extends State<SearchPalette> {
+   }
+
+   _Entry _agentEntry(
+-    AgentThread thread,
++    PaletteAgent thread,
+     AppLocalizations l10n, {
+     List<int> matches = const [],
+     ConversationHit? snippet,
+@@ -421,7 +423,7 @@ class _SearchPaletteState extends State<SearchPalette> {
+   /// Agents whose title matches (fuzzily), else whose project's name does;
+   /// the better matches first, then the more recent.
+   List<_Entry> _agentMatches(String query, AppLocalizations l10n) {
+-    final scored = <({AgentThread thread, int score, List<int> matches})>[];
++    final scored = <({PaletteAgent thread, int score, List<int> matches})>[];
+     final lower = query.toLowerCase();
+     for (final thread in widget.agents) {
+       final title = thread.localizedTitle(l10n);
+@@ -456,7 +458,7 @@ class _SearchPaletteState extends State<SearchPalette> {
+
+   List<_Entry> _hitEntries(AppLocalizations l10n) {
+     if (_hitsFor != _query.text.trim()) return const [];
+-    final byId = <String, AgentThread>{
++    final byId = <String, PaletteAgent>{
+       for (final thread in widget.agents)
+         thread.id ?? '#${identityHashCode(thread)}': thread,
+     };
+diff --git a/lib/workspace/workspace.dart b/lib/workspace/workspace.dart
+index d34c138..1eacf2c 100644
+--- a/lib/workspace/workspace.dart
++++ b/lib/workspace/workspace.dart
+@@ -117,9 +117,18 @@ enum ThreadStatus {
+   idle,
+ }
+
++/// Metadata the search palette uses for both local and remote sessions.
++abstract interface class PaletteAgent {
++  Project get project;
++  String? get id;
++  DateTime get updatedAt;
++  ThreadStatus get shownStatus;
++  String localizedTitle(AppLocalizations l10n);
++}
++
+ /// One agent conversation in the sidebar. A kept session's conversation
+ /// is only read, and its kernel only started, once it is opened.
+-class AgentThread {
++class AgentThread implements PaletteAgent {
+   AgentThread._({
+     required this.project,
+     required this._kernel,

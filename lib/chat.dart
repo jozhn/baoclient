@@ -4,12 +4,14 @@ class Chat extends StatefulWidget {
   const Chat(
     this.c, {
     super.key,
+    this.historyKey,
     required this.usage,
     required this.onCloseContext,
     required this.onProject,
     required this.onFiles,
   });
   final VoidCallback onFiles;
+  final GlobalKey? historyKey;
   final ContextUsage? usage;
   final VoidCallback onCloseContext;
   final ValueChanged<String> onProject;
@@ -282,6 +284,7 @@ class _ChatState extends State<Chat> {
                 Expanded(
                   child: c.group == null && n > 0
                       ? ChatHistoryView(
+                          key: widget.historyKey,
                           collapseSummaries: true,
                           preferDuration: true,
                           feed: feed,

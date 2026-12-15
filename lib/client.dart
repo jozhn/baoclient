@@ -197,6 +197,29 @@ class Controller extends ChangeNotifier {
   String? session, project, group, bot, creating;
   LinkSessionUpdate? update;
   List<Object?> items = [];
+  // Keep only text recently viewed on this connection. No chat history on disk.
+  final recentText = <String, String>{};
+  Iterable<String> get messageText sync* {
+    for (final raw in items.reversed) {
+      if (raw case {'t': 'text' || 'user', 'text': final String text}) {
+        yield text;
+      }
+    }
+  }
+
+  void _rememberMessages() {
+    final id = session;
+    if (id == null || bot != null || !online) return;
+    recentText.remove(id);
+    final buffer = StringBuffer();
+    for (final text in messageText) {
+      if (buffer.length + text.length > 128 * 1024) break;
+      buffer.writeln(text);
+    }
+    if (buffer.isNotEmpty) recentText[id] = buffer.toString();
+    if (recentText.length > 32) recentText.remove(recentText.keys.first);
+  }
+
   final messages = <int, LinkGroupMessage>{};
   bool earlier = false;
   int prepended = 0;
@@ -265,6 +288,7 @@ class Controller extends ChangeNotifier {
   }
 
   void disconnect({bool clear = true}) {
+    recentText.clear();
     _epoch++;
     _retry?.cancel();
     _retry = null;
@@ -566,6 +590,7 @@ class Controller extends ChangeNotifier {
   }
 
   void leave() {
+    _rememberMessages();
     if (online) {
       if (session != null) act(LinkMethods.close).ignore();
       if (group != null) {

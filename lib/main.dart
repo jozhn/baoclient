@@ -78,6 +78,19 @@ import 'package:diff_match_patch/diff_match_patch.dart' as dmp;
 
 import 'package:path_provider/path_provider.dart';
 
+import 'package:baocode/search/conversation_search.dart';
+import 'package:baocode/search/search_palette.dart';
+import 'package:baocode/ide/ide_quick_open.dart' show IdeFileIndex;
+import 'package:baocode/ide/file_service.dart'
+    show IdeFileService, IdeFileListing;
+import 'package:baocode/workspace/workspace.dart'
+    show PaletteAgent, Project, ThreadStatus;
+import 'package:baocode/customize/customizations.dart';
+import 'package:baocode/customize/customize_view.dart';
+import 'package:baocode/workspace/workspace_page_header.dart';
+import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
+import 'package:path/path.dart' as paths;
+
 import 'client.dart';
 import 'screen.dart';
 import 'updates.dart';
@@ -89,6 +102,8 @@ part 'choices.dart';
 part 'inline_edit.dart';
 part 'remote_panel.dart';
 part 'settings.dart';
+part 'search.dart';
+part 'skills.dart';
 part 'settings_info.dart';
 
 part 'controls.dart';
@@ -332,7 +347,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     );
   }
 
-  String query = '', discoveryStatus = '正在查找附近的电脑…';
+  String discoveryStatus = '正在查找附近的电脑…';
   final folded = <String>{};
   final scaffold = GlobalKey<ScaffoldState>();
   bool narrow = false, wide = false;
@@ -354,14 +369,14 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   LinkState? previous;
   void changed() {
     if (!mounted) return;
+    if (!c.online) pendingSearch = null;
+    revealMatch();
     if (!c.online || contextKey != c.selection || c.update?.context == null) {
       contextKey = null;
     }
     if (c.online && !wasOnline) {
       devices = false;
-      query = '';
-      find.clear();
-      search = false;
+      skills = false;
       filter = '全部';
       closeDock();
       folded.clear();
@@ -498,7 +513,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     c.updates.removeListener(updateChanged);
     WidgetsBinding.instance.removeObserver(this);
     life.dispose();
-    find.dispose();
     invite.dispose();
     c.store.preferences.removeListener(preferencesChanged);
     final old = browser;
@@ -509,11 +523,35 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
 
   void select(Future<void> Function() action) {
     scaffold.currentState?.closeDrawer();
-    setState(() => devices = false);
+    setState(() {
+      devices = false;
+      skills = false;
+    });
     guard(action);
   }
 
-  bool search = false;
+  bool skills = false;
+  bool searching = false;
+  final historyKey = GlobalKey();
+  ({String id, String query})? pendingSearch;
+  void revealMatch() {
+    final hit = pendingSearch;
+    if (hit == null || c.session != hit.id || c.items.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          c.session != hit.id ||
+          pendingSearch != hit ||
+          historyKey.currentState == null) {
+        return;
+      }
+      pendingSearch = null;
+      ChatHistoryView.find(historyKey, query: hit.query);
+    });
+  }
+
+  final recentActions = <String>[];
+  String? previewPath;
+  int previewRevision = 0;
   String filter = '全部';
   String? panelName;
 
@@ -531,15 +569,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   void toggleContext() => setState(
     () => contextKey = contextKey == c.selection ? null : c.selection,
   );
-  void searchChats() {
-    setState(() {
-      devices = false;
-      search = !search;
-      query = '';
-      find.clear();
-      hidden = false;
-    });
-    if (narrow) scaffold.currentState?.openDrawer();
+  void searchChats() => guard(showPalette);
+  void setSearching(bool value) => setState(() => searching = value);
+  void showSkills() {
+    scaffold.currentState?.closeDrawer();
+    setState(() => skills = !skills);
   }
 
   void toggleRail() {
@@ -685,7 +719,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     ),
   );
   double dockWidth = 600;
-  final find = TextEditingController();
   void manageDevices() {
     scaffold.currentState?.closeDrawer();
     setState(() => devices = !devices);
@@ -720,9 +753,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   void startProject(String project) {
     setState(() {
       filter = '全部';
-      query = '';
-      find.clear();
-      search = false;
+      skills = false;
       folded.remove(project);
       panelName = null;
     });
@@ -811,7 +842,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     }
   }
 
-  void side(String name) {
+  void side(String name, {String? path}) {
+    if (skills) setState(() => skills = false);
     if (name == '更改与任务') {
       guard(() => tasks(context, c));
       return;
@@ -825,6 +857,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           height: 660,
           child: RemotePanel(
             c,
+            initialFile: path,
             changes: name == '变更',
             onClose: () => Navigator.pop(x),
           ),
@@ -833,6 +866,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       return;
     }
     setState(() {
+      previewPath = path;
+      if (path != null) previewRevision++;
       panelName = name;
       dockKey = c.selection;
     });
@@ -1066,216 +1101,260 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         ),
       );
       final usage = usageOf(u);
-      return Scaffold(
-        key: scaffold,
-        drawer: narrow ? Drawer(width: sidebarWidth, child: rail) : null,
-        body: Row(
-          children: [
-            if (expanded) ...[rail, sash(true)] else const SizedBox(width: 6),
-            Expanded(
-              child: Column(
-                children: [
-                  SizedBox(
-                    height: AppMetrics.headerHeight,
-                    child: Row(
-                      children: [
-                        if (!expanded && bounds.maxWidth > 560)
-                          HeaderMenuBar(items: commands, compact: true),
-                        if (!expanded)
-                          tool(
-                            Codicons.layoutSidebarLeftOff,
-                            ui('展开侧栏'),
-                            () => narrow
-                                ? scaffold.currentState?.openDrawer()
-                                : setState(() => hidden = false),
-                          ),
-                        dragArea(),
-                        if (Platform.isWindows) pinButton(),
-                        const SizedBox(width: 7),
-                        if (bounds.maxWidth >= 500)
-                          deviceButton()
-                        else
-                          tool(
-                            Codicons.deviceDesktop,
-                            ui('设备管理'),
-                            manageDevices,
-                          ),
-                        const SizedBox(width: 6),
-                        if (Platform.isWindows) caption(context),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: workCard(
-                            Column(
-                              children: [
-                                SizedBox(
-                                  height: 30,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            manage
-                                                ? ui('设备管理')
-                                                : name ??
-                                                      (c.project == null
-                                                          ? ui('工作区')
-                                                          : ui('新对话')),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: AppColors.textPrimary,
-                                              fontSize: 12.5,
-                                              fontWeight: name == null
-                                                  ? FontWeight.w400
-                                                  : FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                        if (!manage) ...[
-                                          if (project != null)
-                                            tool(
-                                              panelVisible
-                                                  ? Codicons.layoutSidebarRight
-                                                  : Codicons
-                                                        .layoutSidebarRightOff,
-                                              ui('切换右侧栏'),
-                                              panelVisible
-                                                  ? closeDock
-                                                  : () => side('文件'),
-                                            ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                if (c.creating != null)
-                                  const PixelLoader.subagent(),
-                                if (c.error case final msg?)
-                                  ControlRow(
-                                    title: Text(
-                                      msg,
-                                      style: TextStyle(
-                                        color: IdeListColors.errorForeground,
-                                      ),
-                                    ),
-                                    trailing: tool(
-                                      Codicons.close,
-                                      ui('关闭'),
-                                      () => setState(() => c.error = null),
-                                    ),
-                                  ),
-                                Expanded(
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      Expanded(
-                                        child:
-                                            c.session == null &&
-                                                c.bot == null &&
-                                                c.group == null
-                                            ? welcome()
-                                            : Chat(
-                                                c,
-                                                key: ValueKey(c.selection),
-                                                usage: contextKey == c.selection
-                                                    ? usage
-                                                    : null,
-                                                onCloseContext: toggleContext,
-                                                onProject: startProject,
-                                                onFiles: () => side('文件'),
-                                              ),
-                                      ),
-                                      if (project != null && !panelVisible)
-                                        Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                            0,
-                                            10,
-                                            12,
-                                            0,
-                                          ),
-                                          child: Align(
-                                            alignment: Alignment.topRight,
-                                            child: RemoteRail(
-                                              c,
-                                              onFiles: () => side('文件'),
-                                              onChanges: () => side('变更'),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        if (panelVisible) ...[
-                          sash(false),
-                          SizedBox(
-                            width: dockWidth.clamp(
-                              312.0,
-                              (bounds.maxWidth - width - 412).clamp(
-                                312.0,
-                                900.0,
-                              ),
-                            ),
-                            child: RemotePanel(
-                              c,
-                              key: ValueKey(c.selection),
-                              changes: panelName == '变更',
-                              onClose: closeDock,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  SizedBox(
-                    height: Islands.belowHeight,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: DefaultTextStyle(
-                        style: TextStyle(
-                          fontFamily: 'Segoe UI',
-                          fontSize: 11.5,
-                          color: AppColors.textMuted,
-                        ),
+      final mac = Platform.isMacOS;
+      return CallbackShortcuts(
+        bindings: {
+          SingleActivator(LogicalKeyboardKey.keyP, control: !mac, meta: mac):
+              searchChats,
+          SingleActivator(LogicalKeyboardKey.keyN, control: !mac, meta: mac):
+              newChat,
+          SingleActivator(LogicalKeyboardKey.comma, control: !mac, meta: mac):
+              manageDevices,
+          if (skills)
+            const SingleActivator(LogicalKeyboardKey.escape): showSkills,
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            key: scaffold,
+            drawer: narrow ? Drawer(width: sidebarWidth, child: rail) : null,
+            body: Row(
+              children: [
+                if (expanded) ...[
+                  rail,
+                  sash(true),
+                ] else
+                  const SizedBox(width: 6),
+                Expanded(
+                  child: Column(
+                    children: [
+                      SizedBox(
+                        height: AppMetrics.headerHeight,
                         child: Row(
                           children: [
-                            if (project != null) ...[
-                              Icon(
-                                project.branch == null
-                                    ? Codicons.folder
-                                    : Codicons.gitBranch,
-                                size: 13,
-                                color: AppColors.textMuted,
+                            if (!expanded && bounds.maxWidth > 560)
+                              HeaderMenuBar(items: commands, compact: true),
+                            if (!expanded)
+                              tool(
+                                Codicons.layoutSidebarLeftOff,
+                                ui('展开侧栏'),
+                                () => narrow
+                                    ? scaffold.currentState?.openDrawer()
+                                    : setState(() => hidden = false),
                               ),
-                              const SizedBox(width: 5),
-                              Expanded(
-                                child: label(project.branch ?? project.name),
+                            dragArea(),
+                            if (Platform.isWindows) pinButton(),
+                            const SizedBox(width: 7),
+                            if (bounds.maxWidth >= 500)
+                              deviceButton()
+                            else
+                              tool(
+                                Codicons.deviceDesktop,
+                                ui('设备管理'),
+                                manageDevices,
                               ),
-                            ],
-                            if (project == null) const Spacer(),
-                            if (usage != null && !manage) usageMeter(usage),
+                            const SizedBox(width: 6),
+                            if (Platform.isWindows) caption(context),
                           ],
                         ),
                       ),
-                    ),
+                      if (skills)
+                        Expanded(child: SkillsPage(c, onClose: showSkills))
+                      else ...[
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: workCard(
+                                  Column(
+                                    children: [
+                                      SizedBox(
+                                        height: 30,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 14,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  manage
+                                                      ? ui('设备管理')
+                                                      : name ??
+                                                            (c.project == null
+                                                                ? ui('工作区')
+                                                                : ui('新对话')),
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color:
+                                                        AppColors.textPrimary,
+                                                    fontSize: 12.5,
+                                                    fontWeight: name == null
+                                                        ? FontWeight.w400
+                                                        : FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ),
+                                              if (!manage) ...[
+                                                if (project != null)
+                                                  tool(
+                                                    panelVisible
+                                                        ? Codicons
+                                                              .layoutSidebarRight
+                                                        : Codicons
+                                                              .layoutSidebarRightOff,
+                                                    ui('切换右侧栏'),
+                                                    panelVisible
+                                                        ? closeDock
+                                                        : () => side('文件'),
+                                                  ),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      if (c.creating != null)
+                                        const PixelLoader.subagent(),
+                                      if (c.error case final msg?)
+                                        ControlRow(
+                                          title: Text(
+                                            msg,
+                                            style: TextStyle(
+                                              color:
+                                                  IdeListColors.errorForeground,
+                                            ),
+                                          ),
+                                          trailing: tool(
+                                            Codicons.close,
+                                            ui('关闭'),
+                                            () =>
+                                                setState(() => c.error = null),
+                                          ),
+                                        ),
+                                      Expanded(
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            Expanded(
+                                              child:
+                                                  c.session == null &&
+                                                      c.bot == null &&
+                                                      c.group == null
+                                                  ? welcome()
+                                                  : Chat(
+                                                      c,
+                                                      key: ValueKey(
+                                                        c.selection,
+                                                      ),
+                                                      historyKey: historyKey,
+                                                      usage:
+                                                          contextKey ==
+                                                              c.selection
+                                                          ? usage
+                                                          : null,
+                                                      onCloseContext:
+                                                          toggleContext,
+                                                      onProject: startProject,
+                                                      onFiles: () => side('文件'),
+                                                    ),
+                                            ),
+                                            if (project != null &&
+                                                !panelVisible)
+                                              Padding(
+                                                padding:
+                                                    const EdgeInsets.fromLTRB(
+                                                      0,
+                                                      10,
+                                                      12,
+                                                      0,
+                                                    ),
+                                                child: Align(
+                                                  alignment: Alignment.topRight,
+                                                  child: RemoteRail(
+                                                    c,
+                                                    onFiles: () => side('文件'),
+                                                    onChanges: () => side('变更'),
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              if (panelVisible) ...[
+                                sash(false),
+                                SizedBox(
+                                  width: dockWidth.clamp(
+                                    312.0,
+                                    (bounds.maxWidth - width - 412).clamp(
+                                      312.0,
+                                      900.0,
+                                    ),
+                                  ),
+                                  child: RemotePanel(
+                                    c,
+                                    key: ValueKey((
+                                      c.selection,
+                                      previewRevision,
+                                    )),
+                                    initialFile: previewPath,
+                                    changes: panelName == '变更',
+                                    onClose: closeDock,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        SizedBox(
+                          height: Islands.belowHeight,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: DefaultTextStyle(
+                              style: TextStyle(
+                                fontFamily: 'Segoe UI',
+                                fontSize: 11.5,
+                                color: AppColors.textMuted,
+                              ),
+                              child: Row(
+                                children: [
+                                  if (project != null) ...[
+                                    Icon(
+                                      project.branch == null
+                                          ? Codicons.folder
+                                          : Codicons.gitBranch,
+                                      size: 13,
+                                      color: AppColors.textMuted,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Expanded(
+                                      child: label(
+                                        project.branch ?? project.name,
+                                      ),
+                                    ),
+                                  ],
+                                  if (project == null) const Spacer(),
+                                  if (usage != null && !manage)
+                                    usageMeter(usage),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: Islands.gap),
+              ],
             ),
-            const SizedBox(width: Islands.gap),
-          ],
+          ),
         ),
       );
     },
@@ -1509,7 +1588,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
 
   Widget projects() {
     final state = c.state!;
-    bool matches(String s) => s.toLowerCase().contains(query);
     final groups = <String, List<SessionSummary>>{};
     for (final s in state.sessions) {
       if (filter == '运行中' && s.status != LinkSessionStatus.running ||
@@ -1631,11 +1709,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       key: ValueKey('session-${s.id}'),
       row: (popup) => IdeListRow(
         tooltip: s.title,
-        selected: c.session == s.id,
+        selected: !skills && c.session == s.id,
         keepSelectionActive: true,
         onTap: () => select(() => c.open(s.id, p.id)),
         builder: (_, hover) {
-          final active = c.session == s.id;
+          final active = !skills && c.session == s.id;
           final unread = c.isUnread(s);
           return Row(
             children: [
@@ -1701,25 +1779,15 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           Codicons.search,
           ui('搜索'),
           searchChats,
-          selected: search,
+          selected: searching,
         ),
         Sidebar.navigation(
           Codicons.plug,
           ui('技能'),
-          () => guard(() => extensions(context, c)),
+          showSkills,
+          selected: skills,
         ),
         Sidebar.navigation(Codicons.deviceDesktop, ui('远程屏幕'), screen),
-        if (search)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 7, 12, 0),
-            child: IdeInputBox(
-              controller: find,
-              autofocus: true,
-              placeholder: ui('搜索项目和对话'),
-              radius: Islands.controlRadius,
-              onChanged: (v) => setState(() => query = v.trim().toLowerCase()),
-            ),
-          ),
         const Padding(
           padding: EdgeInsets.fromLTRB(10, 8, 10, 3),
           child: Divider(),
@@ -1771,10 +1839,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             padding: const EdgeInsets.only(bottom: 12),
             children: [
               for (final p in projects)
-                if ((filter == '全部' && matches(p.name)) ||
-                    (groups[p.id] ?? []).any(
-                      (s) => matches(p.name) || matches(s.title),
-                    )) ...[
+                if (filter == '全部' || groups.containsKey(p.id)) ...[
                   header(p),
                   if (c.project == p.id &&
                       c.session != null &&
@@ -1792,9 +1857,9 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
-                  if (!folded.contains(p.id) || query.isNotEmpty)
+                  if (!folded.contains(p.id))
                     for (final s in groups[p.id] ?? <SessionSummary>[])
-                      if (matches(p.name) || matches(s.title)) thread(p, s),
+                      thread(p, s),
                 ],
               const SizedBox(height: 10),
               const Divider(),
@@ -1814,40 +1879,38 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                 ),
               ),
               for (final b in state.bots)
-                if (matches(b.name))
-                  menu(
-                    {
-                      'bot': ui('编辑助手'),
-                      'memory': ui('记忆'),
-                      'clear': ui('清空对话'),
-                      if (!b.assistant) 'delete': ui('删除助手'),
-                    },
-                    (v) => people(context, c, v, b: b),
-                    key: ValueKey('bot-${b.id}'),
-                    row: (popup) => contact(
-                      b.name,
-                      b.unread,
-                      Codicons.hubot,
-                      c.bot == b.id,
-                      () => select(() => c.open(b.session, null, botId: b.id)),
-                      popup,
-                    ),
+                menu(
+                  {
+                    'bot': ui('编辑助手'),
+                    'memory': ui('记忆'),
+                    'clear': ui('清空对话'),
+                    if (!b.assistant) 'delete': ui('删除助手'),
+                  },
+                  (v) => people(context, c, v, b: b),
+                  key: ValueKey('bot-${b.id}'),
+                  row: (popup) => contact(
+                    b.name,
+                    b.unread,
+                    Codicons.hubot,
+                    c.bot == b.id,
+                    () => select(() => c.open(b.session, null, botId: b.id)),
+                    popup,
                   ),
+                ),
               for (final g in state.groups)
-                if (matches(g.name))
-                  menu(
-                    {'group': ui('编辑群聊'), 'delete': ui('删除群聊')},
-                    (v) => people(context, c, v, g: g),
-                    key: ValueKey('group-${g.id}'),
-                    row: (popup) => contact(
-                      g.name,
-                      g.unread,
-                      Codicons.organization,
-                      c.group == g.id,
-                      () => select(() => c.openGroup(g.id)),
-                      popup,
-                    ),
+                menu(
+                  {'group': ui('编辑群聊'), 'delete': ui('删除群聊')},
+                  (v) => people(context, c, v, g: g),
+                  key: ValueKey('group-${g.id}'),
+                  row: (popup) => contact(
+                    g.name,
+                    g.unread,
+                    Codicons.organization,
+                    c.group == g.id,
+                    () => select(() => c.openGroup(g.id)),
+                    popup,
                   ),
+                ),
             ],
           ),
         ),

@@ -71,11 +71,13 @@ class RemotePanel extends StatefulWidget {
   const RemotePanel(
     this.c, {
     super.key,
+    this.initialFile,
     required this.changes,
     required this.onClose,
   });
   final Controller c;
   final bool changes;
+  final String? initialFile;
   final VoidCallback onClose;
   @override
   State<RemotePanel> createState() => _RemotePanelState();
@@ -106,6 +108,13 @@ class _RemotePanelState extends State<RemotePanel> {
   @override
   void initState() {
     super.initState();
+    filePath = widget.initialFile;
+    if (filePath != null) {
+      final parts = filePath!.split('/');
+      for (var i = 1; i < parts.length; i++) {
+        expanded.add(parts.take(i).join('/'));
+      }
+    }
     if (!changes) refresh();
   }
 

@@ -12,6 +12,9 @@ import 'package:baocode/chat/widgets/copy_button.dart';
 import 'package:baocode/chat/widgets/fold_line.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/search/search_palette.dart';
+import 'package:baocode/ide/ide_switch.dart';
+import 'package:baocode/ide/ide_find_widget.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
@@ -34,8 +37,48 @@ class TestController extends Controller {
   int draftsStarted = 0;
   Json? edited, chosen;
   bool rewind = false;
+  String? readPath;
   @override
   Future<Json> call(String method, [Json params = const {}]) async {
+    if (method == LinkMethods.files) {
+      return {
+        'paths': ['lib/command_search.dart', 'README.md'],
+      };
+    }
+    if (method == LinkMethods.read) {
+      readPath = params['path'];
+      return {'text': 'remote file preview'};
+    }
+    if (method == LinkMethods.extensions) {
+      return {
+        'items': [
+          {
+            'kind': 'skill',
+            'name': 'baocode-stash',
+            'description': 'Keep ideas, bugs and to-dos in one inbox, with a Markdown file for each item.',
+          },
+          {
+            'kind': 'skill',
+            'name': 'baocode-usage',
+            'description': 'Review model calls and costs for a conversation.',
+          },
+          {
+            'kind': 'skill',
+            'name': 'dashboard-tools',
+            'project': 'dashboard',
+            'scope': 'project',
+          },
+          {'kind': 'agent', 'name': 'test-runner'},
+          {'kind': 'mcp', 'name': 'test-server', 'enabled': true},
+          {
+            'kind': 'plugin',
+            'name': 'test-plugin',
+            'scope': 'plugin',
+            'enabled': false,
+          },
+        ],
+      };
+    }
     if (method == LinkMethods.choose) chosen = params;
     if (method == LinkMethods.edit) edited = params;
     if (method == LinkMethods.rewindPlan) {
@@ -436,6 +479,90 @@ void main() {
     checkAlignment();
     await checkToast('light');
     await shot('alignment031');
+    await tester.tap(find.text('搜索').first);
+    await tester.pumpAndSettle();
+    final palette = find.byType(SearchPalette);
+    expect(palette, findsOneWidget);
+    expect(find.text('最近的智能体'), findsOneWidget);
+    await shot('search');
+    final searchBox = find.descendant(
+      of: palette,
+      matching: find.byType(EditableText),
+    );
+    await tester.enterText(searchBox, '中文路径');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('对话内容'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byType(IdeFindWidget), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('搜索').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: palette, matching: find.text('文件')));
+    await tester.pumpAndSettle();
+    await tester.enterText(searchBox, 'command_search');
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(palette, findsNothing);
+    expect(c.readPath, 'lib/command_search.dart');
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(RemotePanel),
+            matching: find.byIcon(Codicons.close),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('技能').first);
+    await tester.pumpAndSettle();
+    final page = find.byType(SkillsPage);
+    expect(page, findsOneWidget);
+    expect(find.text('baocode-stash'), findsOneWidget);
+    expect(find.text('dashboard-tools'), findsNothing);
+    expect(
+      find.descendant(of: page, matching: find.byType(IdeSwitch)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: page,
+        matching: find.byIcon(Icons.more_horiz_rounded),
+      ),
+      findsNothing,
+    );
+    await shot('skills');
+    await tester.enterText(
+      find.descendant(of: page, matching: find.byType(EditableText)),
+      'costs',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('baocode-stash'), findsNothing);
+    await tester.enterText(
+      find.descendant(of: page, matching: find.byType(EditableText)),
+      '',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text('baocode-stash'),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('删除'), findsNothing);
+    await tester.tap(find.text('用户 + BaoCode'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('dashboard').last);
+    await tester.pumpAndSettle();
+    expect(find.text('dashboard-tools'), findsOneWidget);
+    await tester.tap(find.descendant(of: page, matching: find.text('MCP')));
+    await tester.pumpAndSettle();
+    expect(find.text('test-server'), findsOneWidget);
+    await tester.tap(find.text('技能').first);
+    await tester.pumpAndSettle();
+    expect(page, findsNothing);
     await tester.tap(find.text('Studio PC').last);
     await tester.pumpAndSettle();
     expect(find.text('设备管理'), findsOneWidget);

@@ -8,6 +8,7 @@ environment:
 dependencies:
   crypto: ^3.0.8
   http: ^1.7.0
+  path: ^1.9.1
   flutter_svg: ^2.3.0
   bao_editor:
     path: .build/bao/packages/bao_editor
