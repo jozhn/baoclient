@@ -490,6 +490,18 @@ void main() {
       of: palette,
       matching: find.byType(EditableText),
     );
+    for (final keyword in ['字号', '主题', 'font size']) {
+      await tester.enterText(searchBox, keyword);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: palette,
+          matching: find.text('外观', findRichText: true),
+        ),
+        findsOneWidget,
+      );
+    }
     await tester.enterText(searchBox, '中文路径');
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
@@ -575,7 +587,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Codicons.settingsGear).last);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('settings-theme')));
+    await tester.tap(find.byKey(const ValueKey('settings-appearance')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('对话宽度'), findsOneWidget);
@@ -587,6 +599,9 @@ void main() {
       await tester.pump();
     }
     expect(find.text('终端字号'), findsOneWidget);
+    expect(find.text('界面大小'), findsOneWidget);
+    expect(find.text('代码字号'), findsOneWidget);
+    expect(find.text('重置字号'), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 300));
     await shot('appearance-fonts');
     appearanceScroll.jumpTo(0);

@@ -95,6 +95,13 @@ void main() {
     expect(EditorWordWrap.on.value, isTrue);
     expect(EditorMinimap.on.value, isFalse);
     expect(CodeFont.uiScale.value, 115);
+    await resetAppearanceSizes(second);
+    expect(CodeFont.uiScale.value, CodeFont.defaultUiScale);
+    expect(CodeFont.size.value, CodeFont.defaultSize);
+    expect(CodeFont.families.value.first, 'Consolas');
+    expect(CodeFont.terminalSize.value, 17);
+    expect(second.appearance[CodeFont.sizeSettingKey], isNull);
+    expect(second.appearance[CodeFont.uiScaleSettingKey], isNull);
     store.appearance.dispose();
     second.appearance.dispose();
     theme.storage = null;

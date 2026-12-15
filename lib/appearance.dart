@@ -87,6 +87,11 @@ Future<void> loadAppearance(LinkStore store) async {
   themes.addListener(terminalPreview);
 }
 
+Future<void> resetAppearanceSizes(LinkStore store) async {
+  await store.appearance.update(CodeFont.uiScaleSettingKey, null);
+  await store.appearance.update(CodeFont.sizeSettingKey, null);
+}
+
 String jsonAppearance(LinkStore store) => jsonEncode({
   CodeFont.sizeSettingKey: store.codeSize.round(),
   CodeFont.uiScaleSettingKey: (store.fontScale * 100).round().clamp(

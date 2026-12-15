@@ -65,7 +65,6 @@ import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart'
 import 'package:baocode/ide/ide_status_bar.dart' show IdeLanguageNames;
 import 'package:baocode/models/model_brand.dart' show ModelBrand;
 import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
-import 'package:baocode/theme/code_font.dart';
 import 'package:baocode/theme/workbench_theme.dart' hide ColorScheme;
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
@@ -658,14 +657,10 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         ),
         command(ui('远程屏幕'), c.online ? screen : null),
         const HeaderMenuItem.rule(),
-        command(ui('颜色主题'), chooseColorTheme),
-        for (final mode in ['Bao Light', 'Bao Dark'])
-          command(
-            mode,
-            () =>
-                guard(() => WorkbenchThemeService.instance.setColorTheme(mode)),
-            checked: WorkbenchThemeService.instance.colorThemeId == mode,
-          ),
+        command(
+          AppLocalizations.of(context)!.settingsSectionAppearance,
+          () => openSettings(_Section.appearance),
+        ),
       ],
       HeaderMenu.help => [
         command(
@@ -1086,8 +1081,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
-                    tool(Codicons.colorMode, ui('颜色主题'), chooseColorTheme),
-                    tool(Codicons.settingsGear, ui('管理已配对的电脑'), manageDevices),
+                    tool(
+                      Codicons.settingsGear,
+                      AppLocalizations.of(context)!.cmdOpenSettings,
+                      manageDevices,
+                    ),
                   ],
                 ),
               ),
@@ -1810,10 +1808,20 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-              const Spacer(),
-              Text(
-                ui('按项目'),
-                style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      ui('按项目'),
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
+                ),
               ),
               tool(
                 Codicons.collapseAll,

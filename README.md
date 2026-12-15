@@ -68,7 +68,7 @@ The reply footer shows elapsed time, token speed, estimated cost, and token coun
 | Pairing works at home but fails elsewhere | Check the host’s relay settings. Direct-only mode needs an address reachable from the client’s network. |
 | You want to revoke access | Unpair while connected, or remove the client from **Settings → Mobile** on the host. Removing an offline record locally leaves the host’s authorization in place. |
 
-On Windows, closing the window keeps BaoClient connected in the system tray. Select **Show** to reopen it or **Exit** to quit. The settings sidebar also lets you change the language, theme, font size, and in-app notifications.
+On Windows, closing the window keeps BaoClient connected in the system tray. Select **Show** to reopen it or **Exit** to quit. Open **Settings → Appearance** to change the color theme, interface size, and code font size. Language and notifications have their own settings pages.
 
 ## Download a build from GitHub Actions
 

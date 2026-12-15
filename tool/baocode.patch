@@ -781,10 +781,26 @@ index e965111..3905c9e 100644
              ),
            ),
 diff --git a/lib/search/search_palette.dart b/lib/search/search_palette.dart
-index 7ee7090..29b6b40 100644
+index 7ee7090..c650d93 100644
 --- a/lib/search/search_palette.dart
 +++ b/lib/search/search_palette.dart
-@@ -91,8 +91,10 @@ Future<void> showSearchPalette(
+@@ -46,6 +46,7 @@ class PaletteAction {
+     required this.icon,
+     required this.run,
+     this.keybinding,
++    this.matchesKeyword,
+   });
+
+   /// Its command's id: what [SearchPalette.recentActions] keeps.
+@@ -55,6 +56,7 @@ class PaletteAction {
+
+   /// The key that runs it too, as the keybindings have it (`⌘N`).
+   final String? keybinding;
++  final bool Function(String query)? matchesKeyword;
+   final VoidCallback run;
+ }
+
+@@ -91,8 +93,10 @@ Future<void> showSearchPalette(
          picked = run;
          Navigator.of(context).pop();
        },
@@ -797,7 +813,7 @@ index 7ee7090..29b6b40 100644
        onOpenFile: onOpenFile,
        onRunAction: onRunAction,
      ),
-@@ -118,7 +120,7 @@ class SearchPalette extends StatefulWidget {
+@@ -118,7 +122,7 @@ class SearchPalette extends StatefulWidget {
    });
 
    /// The agents to find, the most recent first.
@@ -806,7 +822,7 @@ index 7ee7090..29b6b40 100644
    final ConversationSearch conversations;
 
    /// The current project's files; none without a project.
-@@ -132,11 +134,11 @@ class SearchPalette extends StatefulWidget {
+@@ -132,11 +136,11 @@ class SearchPalette extends StatefulWidget {
 
    /// What was picked, to run once the palette has closed.
    final ValueChanged<VoidCallback> onPick;
@@ -820,7 +836,7 @@ index 7ee7090..29b6b40 100644
    final ValueChanged<String> onOpenFile;
    final ValueChanged<PaletteAction> onRunAction;
 
-@@ -256,7 +258,7 @@ class _SearchPaletteState extends State<SearchPalette> {
+@@ -256,7 +260,7 @@ class _SearchPaletteState extends State<SearchPalette> {
      final open = <String, ConversationHit>{};
      for (final thread in widget.agents) {
        final id = thread.id ?? '#${identityHashCode(thread)}';
@@ -829,7 +845,7 @@ index 7ee7090..29b6b40 100644
        if (findIn(id, sessionText(thread.session), query) case final hit?) {
          open[id] = hit;
        }
-@@ -385,7 +387,7 @@ class _SearchPaletteState extends State<SearchPalette> {
+@@ -385,7 +389,7 @@ class _SearchPaletteState extends State<SearchPalette> {
    }
 
    _Entry _agentEntry(
@@ -838,7 +854,7 @@ index 7ee7090..29b6b40 100644
      AppLocalizations l10n, {
      List<int> matches = const [],
      ConversationHit? snippet,
-@@ -421,7 +423,7 @@ class _SearchPaletteState extends State<SearchPalette> {
+@@ -421,7 +425,7 @@ class _SearchPaletteState extends State<SearchPalette> {
    /// Agents whose title matches (fuzzily), else whose project's name does;
    /// the better matches first, then the more recent.
    List<_Entry> _agentMatches(String query, AppLocalizations l10n) {
@@ -847,7 +863,7 @@ index 7ee7090..29b6b40 100644
      final lower = query.toLowerCase();
      for (final thread in widget.agents) {
        final title = thread.localizedTitle(l10n);
-@@ -456,7 +458,7 @@ class _SearchPaletteState extends State<SearchPalette> {
+@@ -456,7 +460,7 @@ class _SearchPaletteState extends State<SearchPalette> {
 
    List<_Entry> _hitEntries(AppLocalizations l10n) {
      if (_hitsFor != _query.text.trim()) return const [];
@@ -856,6 +872,17 @@ index 7ee7090..29b6b40 100644
        for (final thread in widget.agents)
          thread.id ?? '#${identityHashCode(thread)}': thread,
      };
+@@ -509,7 +513,9 @@ class _SearchPaletteState extends State<SearchPalette> {
+     final scored = [
+       for (final action in actions)
+         if (ideFuzzyMatch(query, action.label) case final match?)
+-          (action: action, match: match),
++          (action: action, match: match)
++        else if (action.matchesKeyword?.call(query.toLowerCase()) == true)
++          (action: action, match: const IdeFuzzyMatch(0, [])),
+     ]..sort((a, b) => b.match.score.compareTo(a.match.score));
+     return [
+       for (final (:action, :match) in scored.take(limit))
 diff --git a/lib/workspace/workspace.dart b/lib/workspace/workspace.dart
 index d34c138..1eacf2c 100644
 --- a/lib/workspace/workspace.dart
@@ -914,3 +941,31 @@ index 18e10bb..c892b83 100644
 
    final double size;
    final Color? color;
+diff --git a/lib/settings/pages/appearance_page.dart b/lib/settings/pages/appearance_page.dart
+index 91baea2..dd1ba7f 100644
+--- a/lib/settings/pages/appearance_page.dart
++++ b/lib/settings/pages/appearance_page.dart
+@@ -54,6 +54,7 @@ class AppearanceSettingsPage extends StatelessWidget {
+     required this.themes,
+     this.changes,
+     this.settings,
++    this.sizeReset,
+   });
+
+   final IdeColorThemeController themes;
+@@ -63,6 +64,7 @@ class AppearanceSettingsPage extends StatelessWidget {
+
+   /// settings.json; none under test, where the width is not kept.
+   final UserSettings? settings;
++  final Widget? sizeReset;
+
+   static String widthName(BuildContext context, double width) {
+     final l10n = context.l10n;
+@@ -898,6 +900,7 @@ class AppearanceSettingsPage extends StatelessWidget {
+                   padding: EdgeInsets.fromLTRB(12, 0, 12, 12),
+                   child: _TerminalFontPreview(),
+                 ),
++                ?sizeReset,
+               ],
+             ),
+           ],

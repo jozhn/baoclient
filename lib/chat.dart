@@ -533,35 +533,54 @@ class _ChatState extends State<Chat> {
                               : '${u.changes.length} 个文件已更改',
                         ),
                       ),
-                      Text(
-                        '+${u.changes.fold<int>(0, (n, f) => n + (f['added'] as int? ?? 0))}',
-                        style: const TextStyle(color: Color(0xff739552)),
-                      ),
-                      gap,
-                      Text(
-                        '−${u.changes.fold<int>(0, (n, f) => n + (f['removed'] as int? ?? 0))}',
-                        style: const TextStyle(color: Color(0xffcf6555)),
-                      ),
-                      gap,
-                      IdeButton(
-                        label: ui('全部撤销'),
-                        secondary: true,
-                        onPressed: () => guard(() async {
-                          if (await confirm(
-                                context,
-                                ui('撤销更改'),
-                                ui('撤销此对话中的全部文件更改？'),
-                                ui('撤销'),
-                              ) &&
-                              mounted) {
-                            await c.act(LinkMethods.undo);
-                          }
-                        }),
-                      ),
-                      const SizedBox(width: 6),
-                      IdeButton(
-                        label: ui('全部保留'),
-                        onPressed: () => guard(() => c.act(LinkMethods.keep)),
+                      Flexible(
+                        flex: 4,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '+${u.changes.fold<int>(0, (n, f) => n + (f['added'] as int? ?? 0))}',
+                                  style: const TextStyle(
+                                    color: Color(0xff739552),
+                                  ),
+                                ),
+                                gap,
+                                Text(
+                                  '−${u.changes.fold<int>(0, (n, f) => n + (f['removed'] as int? ?? 0))}',
+                                  style: const TextStyle(
+                                    color: Color(0xffcf6555),
+                                  ),
+                                ),
+                                gap,
+                                IdeButton(
+                                  label: ui('全部撤销'),
+                                  secondary: true,
+                                  onPressed: () => guard(() async {
+                                    if (await confirm(
+                                          context,
+                                          ui('撤销更改'),
+                                          ui('撤销此对话中的全部文件更改？'),
+                                          ui('撤销'),
+                                        ) &&
+                                        mounted) {
+                                      await c.act(LinkMethods.undo);
+                                    }
+                                  }),
+                                ),
+                                const SizedBox(width: 6),
+                                IdeButton(
+                                  label: ui('全部保留'),
+                                  onPressed: () =>
+                                      guard(() => c.act(LinkMethods.keep)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ],
                   ),

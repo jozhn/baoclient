@@ -126,6 +126,7 @@ extension _Palette on _WorkbenchState {
           id: 'settings.${item.name}',
           label: clientEnglish ? item.en : item.zh,
           icon: item.icon,
+          matchesKeyword: item.matches,
           run: () => openSettings(item),
         ),
     ];

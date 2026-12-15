@@ -14,14 +14,14 @@ enum _Section {
     Codicons.shield,
     '指纹 加密 屏幕 自动重连 fingerprint encryption',
   ),
-  theme(
+  appearance(
     '外观',
     'Appearance',
     Codicons.symbolColor,
-    '主题 深色 浅色 颜色 缩略图 字体 对话宽度 加载 动画 模糊 时间 light dark theme minimap font blur loader width',
+    '颜色主题 深色 浅色 缩略图 字体 字号 界面字号 界面大小 代码字号 终端字号 缩放 对话宽度 加载 动画 模糊 时间 '
+        'light dark color theme minimap font size text size interface size code size terminal size zoom scale blur loader width',
   ),
   language('语言', 'Language', Codicons.globe, '系统 中文 英语 english'),
-  size('字号', 'Text size', Codicons.textSize, '字体 代码 缩放 font code zoom'),
   notices('通知', 'Notifications', Codicons.bell, '提醒 任务 隐私 助手 群聊 alerts'),
   updates(
     '更新',
@@ -132,9 +132,8 @@ class _SettingsViewState extends State<SettingsView> {
                           _Section.hosts => hosts(),
                           _Section.pair => widget.pairing(),
                           _Section.security => security(),
-                          _Section.theme => appearance(),
+                          _Section.appearance => appearance(),
                           _Section.language => language(),
-                          _Section.size => sizes(),
                           _Section.notices => notifications(),
                           _Section.updates => updatesPage(),
                           _Section.about => aboutPage(),
@@ -221,7 +220,7 @@ class _SettingsViewState extends State<SettingsView> {
               for (final item in matches)
                 Padding(
                   padding: EdgeInsets.only(
-                    top: item == _Section.theme ? 14 : 1,
+                    top: item == _Section.appearance ? 14 : 1,
                   ),
                   child: IdeListRow(
                     key: ValueKey('settings-${item.name}'),
@@ -458,6 +457,18 @@ class _SettingsViewState extends State<SettingsView> {
     themes: WorkbenchThemeService.instance,
     changes: WorkbenchThemeService.instance,
     settings: prefs.appearance,
+    sizeReset: SettingsRow(
+      label: tr('重置字号', 'Reset sizes'),
+      description: tr(
+        '恢复默认的界面大小和代码字号。',
+        'Restore the default interface and code sizes.',
+      ),
+      trailing: IdeButton(
+        label: tr('重置', 'Reset'),
+        secondary: true,
+        onPressed: () => guard(() => resetAppearanceSizes(prefs)),
+      ),
+    ),
   );
 
   Widget language() {
@@ -489,103 +500,6 @@ class _SettingsViewState extends State<SettingsView> {
                       onSelected: () => save(() => prefs.language = e.key),
                     ),
                 ],
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget sizes() => ListenableBuilder(
-    listenable: Listenable.merge([CodeFont.uiScale, CodeFont.size]),
-    builder: (_, _) => sizeControls(),
-  );
-
-  Future<void> resize({int? scale, double? points}) async {
-    if (scale != null) {
-      CodeFont.uiScale.value = scale;
-      await prefs.appearance.update(
-        CodeFont.uiScaleSettingKey,
-        CodeFont.uiScaleSetting(scale),
-      );
-    }
-    if (points != null) {
-      CodeFont.size.value = points;
-      await prefs.appearance.update(
-        CodeFont.sizeSettingKey,
-        CodeFont.sizeSetting(points),
-      );
-    }
-  }
-
-  Widget sizeControls() {
-    final font = tr('界面字号', 'Interface size');
-    final code = tr('代码字号', 'Code size');
-    return SettingsPage(
-      title: title(_Section.size),
-      children: [
-        SettingsCard(
-          children: [
-            SettingsRow(
-              label: font,
-              description: tr(
-                '调整界面和对话的文字大小。',
-                'Adjust text in the app and conversations.',
-              ),
-              trailing: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: SettingsSlider(
-                  step: CodeFont.uiScale.value - CodeFont.minUiScale,
-                  count: CodeFont.maxUiScale - CodeFont.minUiScale + 1,
-                  label: '${CodeFont.uiScale.value}%',
-                  semanticLabel: font,
-                  tapOnly: true,
-                  onChanged: (i) =>
-                      guard(() => resize(scale: CodeFont.minUiScale + i)),
-                ),
-              ),
-            ),
-            SettingsRow(
-              label: code,
-              description: tr(
-                '单独调整文件预览的字号。',
-                'Set the font size used in file previews.',
-              ),
-              trailing: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: SettingsSlider(
-                  step: CodeFont.size.value.toInt() - 10,
-                  count: CodeFont.sizeSteps.length,
-                  label: '${CodeFont.size.value.toInt()} px',
-                  semanticLabel: code,
-                  tapOnly: true,
-                  onChanged: (i) =>
-                      guard(() => resize(points: CodeFont.sizeSteps[i])),
-                ),
-              ),
-            ),
-            SettingsRow(
-              label: tr('预览', 'Preview'),
-              below: [
-                Text(
-                  tr('这里显示对话中的正文。', 'Conversation text appears here.'),
-                  style: SettingsText.label,
-                ),
-                Text(
-                  'const app = "BaoClient";',
-                  style: SettingsText.path.copyWith(
-                    fontSize: CodeFont.size.value,
-                  ),
-                  textScaler: TextScaler.noScaling,
-                ),
-              ],
-              trailing: IdeButton(
-                secondary: true,
-                label: tr('重置', 'Reset'),
-                onPressed: () => guard(
-                  () => resize(scale: 100, points: CodeFont.defaultSize),
-                ),
               ),
             ),
           ],

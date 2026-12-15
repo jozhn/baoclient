@@ -53,8 +53,6 @@ const _english = <String, String>{
       'Open a project in BaoCode on the other computer first.',
   '新对话 · 选择项目': 'New Chat · Choose a project',
   '收起侧栏': 'Hide sidebar',
-  '颜色主题': 'Color theme',
-  '管理已配对的电脑': 'Manage paired computers',
   '展开侧栏': 'Show sidebar',
   '工作区': 'Workspace',
   '切换右侧栏': 'Toggle side panel',

@@ -6,7 +6,6 @@ import 'package:baoclient/client.dart';
 import 'package:baoclient/main.dart';
 import 'package:baoclient/updates.dart';
 import 'package:baocode/l10n/app_localizations.dart';
-import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -115,7 +114,7 @@ void main() {
     expect(find.text('MY-PC'), findsOneWidget);
     await tester.enterText(find.byType(EditableText).first, '指纹');
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('settings-theme')), findsNothing);
+    expect(find.byKey(const ValueKey('settings-appearance')), findsNothing);
     Future<void> select(String id) async {
       final item = find.byKey(ValueKey('settings-$id'));
       await tester.ensureVisible(item);
@@ -128,14 +127,26 @@ void main() {
     await tester.tap(find.text('局域网发现'));
     await tester.pumpAndSettle();
     expect(LinkStore.read(file, key).discoverNearby, isFalse);
-    await select('theme');
+    expect(find.byKey(const ValueKey('settings-size')), findsNothing);
+    for (final keyword in [
+      '字号',
+      '主题',
+      '代码字号',
+      'font size',
+      'theme',
+      'Text size',
+    ]) {
+      await tester.enterText(find.byType(EditableText).first, keyword);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('settings-appearance')), findsOneWidget);
+    }
+    await select('appearance');
     expect(find.text('颜色主题'), findsOneWidget);
     expect(find.text('对话宽度'), findsOneWidget);
     expect(find.text('对话缩略图'), findsOneWidget);
     await tester.binding.setSurfaceSize(const Size(520, 450));
     await tester.pumpAndSettle();
-    await select('size');
-    expect(find.byType(SettingsSlider), findsNWidgets(2));
+    expect(find.text('外观'), findsNWidgets(2));
     await select('language');
     expect(find.text('显示语言'), findsOneWidget);
     await select('notices');
