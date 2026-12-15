@@ -1,7 +1,6 @@
 import 'strings.dart';
 
 import 'dart:async';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:baocode/workspace/window_controls.dart';
@@ -11,6 +10,8 @@ import 'package:bao_link/bao_link_io.dart';
 import 'package:bao_screen/bao_screen.dart' hide PointerScrollEvent;
 import 'package:bao_screen/bao_screen.dart' as remote show PointerScrollEvent;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -22,6 +23,8 @@ import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 
 import 'client.dart';
+
+bool get _windowsChrome => defaultTargetPlatform == TargetPlatform.windows;
 
 class ScreenView extends StatefulWidget {
   const ScreenView(
@@ -412,7 +415,7 @@ class _ScreenTitleBarState extends State<ScreenTitleBar> {
   static const _window = MethodChannel('baocode/window');
 
   Future<void> _report(Rect rect) async {
-    if (!Platform.isWindows || rect == _reported) return;
+    if (!_windowsChrome || rect == _reported) return;
     _reported = rect;
     try {
       await _window.invokeMethod<void>(
@@ -454,7 +457,7 @@ class _ScreenTitleBarState extends State<ScreenTitleBar> {
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  if (Platform.isWindows) {
+                  if (_windowsChrome) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       final box =
                           _area.currentContext?.findRenderObject()
@@ -476,10 +479,10 @@ class _ScreenTitleBarState extends State<ScreenTitleBar> {
                   return GestureDetector(
                     key: _area,
                     behavior: HitTestBehavior.opaque,
-                    onDoubleTap: Platform.isWindows
+                    onDoubleTap: _windowsChrome
                         ? () => WindowControls.windowCommand('maximize')
                         : null,
-                    onPanStart: Platform.isWindows
+                    onPanStart: _windowsChrome
                         ? (_) => WindowControls.windowCommand('move')
                         : null,
                     child: SizedBox.expand(
@@ -521,7 +524,7 @@ class ScreenFrame extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) {
-    if (!Platform.isWindows) return child;
+    if (!_windowsChrome) return child;
     return ValueListenableBuilder<bool>(
       valueListenable: WindowControls.maximizedOf(View.of(context).viewId),
       child: child,

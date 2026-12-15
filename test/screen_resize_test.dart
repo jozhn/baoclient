@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:baoclient/screen.dart';
@@ -98,8 +97,22 @@ void main() {
         debugDefaultTargetPlatformOverride = null;
       }
     },
-    skip: !Platform.isWindows,
   );
+
+  testWidgets('Linux and macOS leave the window edges to the native frame', (
+    tester,
+  ) async {
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    for (final platform in [TargetPlatform.linux, TargetPlatform.macOS]) {
+      debugDefaultTargetPlatformOverride = platform;
+      await tester.pumpWidget(
+        ScreenFrame(key: ValueKey(platform), child: const SizedBox.expand()),
+      );
+      expect(find.byKey(const ValueKey('resize1')), findsNothing);
+      expect(find.byType(SizedBox), findsOneWidget);
+    }
+    debugDefaultTargetPlatformOverride = null;
+  });
 
   testWidgets('screen edges resize the viewer without sending pointer input', (
     tester,
