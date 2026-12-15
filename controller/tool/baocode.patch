@@ -1,0 +1,699 @@
+diff --git a/lib/chat/chat_feed.dart b/lib/chat/chat_feed.dart
+index c99d207..9fa734f 100644
+--- a/lib/chat/chat_feed.dart
++++ b/lib/chat/chat_feed.dart
+@@ -4,6 +4,14 @@ import 'chat_models.dart';
+ import 'chat_session.dart';
+ import 'composer/composer_draft.dart';
+ 
++/// Sources that can prepend older messages to the history view.
++abstract interface class PagedChatFeed implements ChatFeed {
++  bool get hasEarlierHistory;
++  bool get loadingEarlier;
++  int get prependedCount;
++  Future<void> loadEarlier();
++}
++
+ /// A conversation as a history view shows it: its items, and what can be
+ /// done to them. A session's own, or a subagent's within it.
+ abstract interface class ChatFeed implements Listenable {
+diff --git a/lib/chat/chat_history_view.dart b/lib/chat/chat_history_view.dart
+index 1a1942d..7d21f7d 100644
+--- a/lib/chat/chat_history_view.dart
++++ b/lib/chat/chat_history_view.dart
+@@ -73,11 +73,23 @@ class ChatHistoryView extends StatefulWidget {
+     this.forkAfter,
+     this.onQuote,
+     this.onQuoteAside,
++    this.onEditMessage,
++    this.messageEditor,
++    this.preferDuration = false,
++    this.collapseSummaries = false,
+     this.underTitle = false,
+   });
+ 
+   /// The conversation shown: a session's, or a subagent's.
+   final ChatFeed feed;
++
++  /// Delegate editing when the source is remote.
++  final ValueChanged<int>? onEditMessage;
++  final Widget? Function(int index)? messageEditor;
++  final bool preferDuration;
++
++  /// Remote conversations default to a summary even for paged and live turns.
++  final bool collapseSummaries;
+   final double maxContentWidth;
+ 
+   /// Whether a minimap of it shows in the margin beside its column (on
+@@ -209,6 +221,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+       _feed.itemCount,
+       _feed.itemAt,
+       live: _feed.isStreaming,
++      collapseSummaries: widget.collapseSummaries,
+     );
+     _computeDateDividers();
+     _liveFoldSummaries.clear();
+@@ -480,14 +493,16 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+       }
+     }
+     return TurnFooter(
++      preferDuration: widget.preferDuration,
+       answer: words.isEmpty ? null : words.join('\n\n'),
+       onRetry: _canRetry(prompt, index)
+           ? () => unawaited(_retryTurn(prompt))
+           : null,
+       onFork: widget.forkAfter?.call(index),
+       at: _turnFinishedAt(prompt, index, message),
+-      worked: message.worked,
+-      usage: message.usage,
++      worked:
++          message.worked ?? (tail is AssistantTextItem ? tail.worked : null),
++      usage: message.usage ?? (tail is AssistantTextItem ? tail.usage : null),
+       cost: _turnCosts[prompt],
+     );
+   }
+@@ -555,6 +570,28 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+     }
+     final answer = words.isEmpty ? null : words.join('\n\n');
+     final onFork = widget.forkAfter?.call(index);
++    // An older Link host can attach the usage only to the prompt, with
++    // timestamps but no explicit duration. Never cross a finished reply.
++    UserMessageItem? prompt;
++    if (widget.preferDuration && item.worked == null) {
++      for (var i = index - 1; i >= 0; i--) {
++        final previous = _feed.itemAt(i);
++        if (previous is UserMessageItem && !previous.queued) {
++          prompt = previous;
++          break;
++        }
++        if (previous is AssistantTextItem &&
++            (previous.finalReply || previous.worked != null)) {
++          break;
++        }
++      }
++    }
++    final elapsed = switch ((prompt?.sentAt, prompt?.finishedAt ?? item.at)) {
++      (final start?, final end?) when end.isAfter(start) => end.difference(
++        start,
++      ),
++      _ => null,
++    };
+     if (answer == null &&
+         onFork == null &&
+         item.at == null &&
+@@ -563,11 +600,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+       return null;
+     }
+     return TurnFooter(
++      preferDuration: widget.preferDuration,
+       answer: answer,
+       onFork: onFork,
+-      at: item.at,
+-      worked: item.worked,
+-      usage: item.usage,
++      at: prompt?.finishedAt ?? item.at,
++      worked: item.worked ?? elapsed,
++      usage: item.usage ?? prompt?.usage,
+       cost: _turnCosts[index],
+     );
+   }
+@@ -693,7 +731,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+         : '${item.fromAgent}: $encoded';
+     final l10n = context.l10n;
+     return [
+-      if (row.work case StepFold(:final worked?) && final fold)
++      if (row.work case StepFold(:final worked) && final fold)
+         () {
+           final summary = _summaryOf(fold);
+           return WorkFoldLine.text(
+@@ -717,7 +755,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+     final row = _rowAt(index);
+     final l10n = context.l10n;
+     return [
+-      if (row.work case StepFold(:final worked?) && final fold)
++      if (row.work case StepFold(:final worked) && final fold)
+         () {
+           final summary = _summaryOf(fold);
+           return WorkFoldLine.text(
+@@ -1148,7 +1186,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+     // Its size, for a slow frame's line in the event log.
+     FrameWatch.notes[this] = _frameNote;
+     _wasLive = _feed.isStreaming;
+-    _prependedSeen = _session?.prependedCount ?? 0;
++    _prependedSeen = _paged?.prependedCount ?? 0;
+     _long = _longFeeds[_feed] ?? false;
+     _refold();
+     _syncUsageSession();
+@@ -1196,7 +1234,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+         : (
+             index: shown.index,
+             above: shown.above,
+-            prepended: _session?.prependedCount ?? 0,
++            prepended: _paged?.prependedCount ?? 0,
+             expanded: {..._expanded},
+             folds: {..._foldOpen},
+             unfolded: {..._unfoldedTurns},
+@@ -1208,7 +1246,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+   void _goBack() {
+     final left = _leftAt[_feed];
+     if (left == null) return;
+-    final moved = math.max(0, (_session?.prependedCount ?? 0) - left.prepended);
++    final moved = math.max(0, (_paged?.prependedCount ?? 0) - left.prepended);
+     _expanded.addAll({
+       for (final MapEntry(:key, :value) in left.expanded.entries)
+         key + moved: value,
+@@ -1419,6 +1457,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+   /// How near the top the list is scrolled before the earlier turns are read.
+   static const _earlierReach = 300.0;
+ 
++  PagedChatFeed? get _paged => switch (_feed) {
++    final PagedChatFeed feed => feed,
++    _ => null,
++  };
++
+   ChatSession? get _session => switch (_feed) {
+     final ChatSession session => session,
+     _ => null,
+@@ -1426,20 +1469,20 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+ 
+   /// There are earlier turns to read, or they are being read: room for
+   /// the bar.
+-  bool get _earlierRoom => switch (_session) {
++  bool get _earlierRoom => switch (_paged) {
+     final session? => session.hasEarlierHistory || session.loadingEarlier,
+     null => false,
+   };
+ 
+   /// Whether the list was last laid out with room for the bar, and for
+   /// whose turns.
+-  (ChatSession?, bool) _earlierRoomLaidOut = (null, false);
++  (PagedChatFeed?, bool) _earlierRoomLaidOut = (null, false);
+ 
+   /// [_earlierRoom], what is in the list kept where it is as the room comes
+   /// or goes (the last of the earlier turns read): scrolled by as much,
+   /// unless at the top, where the bar goes with it.
+   bool _keepEarlierRoom() {
+-    final session = _session;
++    final session = _paged;
+     final room = _earlierRoom;
+     final (laidOutFor, laidOut) = _earlierRoomLaidOut;
+     _earlierRoomLaidOut = (session, room);
+@@ -1471,7 +1514,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+   /// Reads the earlier turns once the frame is done, if the list is near its
+   /// top (and it is not the first read, nor under way).
+   void _wantEarlier() {
+-    if (_earlierQueued || _session?.hasEarlierHistory != true) return;
++    if (_earlierQueued || _paged?.hasEarlierHistory != true) return;
+     _earlierQueued = true;
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+       _earlierQueued = false;
+@@ -1485,7 +1528,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+   }
+ 
+   Future<void> _loadEarlier() async {
+-    final session = _session;
++    final session = _paged;
+     if (session == null || !session.hasEarlierHistory) return;
+     if (session.loadingEarlier) return;
+     final before = session.prependedCount;
+@@ -1901,7 +1944,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+     child: ListenableBuilder(
+       listenable: Listenable.merge([_scrollController, _feed]),
+       builder: (context, _) {
+-        final session = _session;
++        final session = _paged;
+         final position = _scrollController.hasClients
+             ? _scrollController.position
+             : null;
+@@ -2828,7 +2871,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+   }
+ 
+   void _handleSessionChanged() {
+-    final prepended = _session?.prependedCount ?? 0;
++    final prepended = _paged?.prependedCount ?? 0;
+     final moved = prepended - _prependedSeen;
+     _prependedSeen = prepended;
+     if (moved > 0) _shiftIndexes(moved);
+@@ -2865,7 +2908,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+       // step run) whose tail was already shown at index 0, keep that fold open
+       // so items the user was looking at do not suddenly collapse away.
+       if (moved < _feed.itemCount) {
+-        if (_folds.workAt(moved) case final fold? when fold.start < moved) {
++        if (_folds.workAt(moved) case final fold?
++            when fold.start < moved && !widget.collapseSummaries) {
+           _foldOpen[fold.key] = true;
+         }
+         if (_folds.stepsAt(moved) case final fold? when fold.start < moved) {
+@@ -2882,7 +2926,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+       }
+     }
+     if (sent) _unfoldedTurns.clear();
+-    if (ended && !_atBottom) {
++    if (ended && !_atBottom && !widget.collapseSummaries) {
+       if (_lastTurnWork() case final fold?) _unfoldedTurns.add(fold.start);
+     }
+     final editing = _editingIndex;
+@@ -2923,6 +2967,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+   }
+ 
+   void _startEditing(int index) {
++    if (widget.onEditMessage case final edit?) {
++      edit(index);
++      return;
++    }
+     final item = _feed.itemAt(index);
+     if (item is! UserMessageItem) return;
+     // Until the editor reports its height, hold the message's.
+@@ -3885,6 +3933,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+       final date? => DateDivider(date: date),
+       null => null,
+     };
++    if (item is UserMessageItem) {
++      final editor = widget.messageEditor?.call(index);
++      if (editor != null) {
++        return Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [?dateDivider, editor],
++        );
++      }
++    }
+     if (index == _editingIndex) {
+       final placeholder = AnimatedBuilder(
+         animation: _editorReveal,
+@@ -3977,7 +4034,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+                 crossAxisAlignment: CrossAxisAlignment.start,
+                 children: [
+                   ?dateDivider,
+-                  if (row.work case StepFold(:final worked?) && final fold) ...[
++                  if (row.work case StepFold(:final worked) && final fold) ...[
+                     () {
+                       final summary = _summaryOf(fold);
+                       return WorkFoldLine(
+diff --git a/lib/chat/chat_session.dart b/lib/chat/chat_session.dart
+index 7606507..886f62e 100644
+--- a/lib/chat/chat_session.dart
++++ b/lib/chat/chat_session.dart
+@@ -136,7 +136,7 @@ class ModelSettingChoice {
+ /// waiting, the model in effect) is projected from those or read from the
+ /// kernel. The UI reaches what the kernel can do through the facets here,
+ /// null when the kernel does not declare it.
+-class ChatSession extends ChangeNotifier implements ChatFeed {
++class ChatSession extends ChangeNotifier implements PagedChatFeed {
+   ChatSession({
+     KernelDescriptor? kernel,
+     List<KernelDescriptor>? kernels,
+@@ -330,6 +330,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
+   };
+ 
+   /// Whether there is more of that conversation before what was read.
++  @override
+   bool get hasEarlierHistory => switch (_kernel) {
+     LoadsHistory(:final hasEarlierHistory) => hasEarlierHistory,
+     _ => false,
+@@ -337,15 +338,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
+ 
+   /// How many items were put before the others by [loadEarlier] so far: the
+   /// indexes of those there were moved by as many.
++  @override
+   int get prependedCount => _transcript.prepended;
+ 
+   /// Whether that is being read.
++  @override
+   bool get loadingEarlier => switch (_kernel) {
+     LoadsHistory(:final loadingEarlier) => loadingEarlier,
+     _ => false,
+   };
+ 
+   /// Reads some more of the conversation, before what was.
++  @override
+   Future<void> loadEarlier() => switch (_kernel) {
+     final LoadsHistory kernel => kernel.loadEarlier(),
+     _ => Future.value(),
+diff --git a/lib/chat/composer/composer.dart b/lib/chat/composer/composer.dart
+index fae22d5..eaea503 100644
+--- a/lib/chat/composer/composer.dart
++++ b/lib/chat/composer/composer.dart
+@@ -89,6 +89,21 @@ class _Trigger {
+ /// IDE's editor pastes as a tag of its lines (see [CopiedCode]), and text
+ /// too long to lay out as a tag of it (see [PastedText]).
+ class ChatComposer extends StatefulWidget {
++  static Widget submitButton({
++    required bool streaming,
++    required bool enabled,
++    required VoidCallback onSend,
++    required VoidCallback onStop,
++  }) => _SendButton(
++    streaming: streaming, enabled: enabled, onSend: onSend, onStop: onStop,
++  );
++
++  static Widget polishButton({
++    required bool busy,
++    required bool enabled,
++    required VoidCallback onTap,
++  }) => _PolishButton(busy: busy, enabled: enabled, onTap: onTap);
++
+   const ChatComposer({
+     super.key,
+     required this.session,
+diff --git a/lib/chat/panels/context_usage_panel.dart b/lib/chat/panels/context_usage_panel.dart
+index b85f14d..a617e1b 100644
+--- a/lib/chat/panels/context_usage_panel.dart
++++ b/lib/chat/panels/context_usage_panel.dart
+@@ -31,12 +31,15 @@ class ContextUsagePanel extends StatefulWidget {
+     super.key,
+     required this.usage,
+     required this.onClose,
++    this.compactAt,
+     this.stats,
+     this.onRefreshUsage,
+     this.onCompact,
+   });
+ 
+   final ContextUsage usage;
++  /// The remote host can report the threshold without any item details.
++  final int? compactAt;
+   final UsageStats? stats;
+   final VoidCallback onClose;
+   final VoidCallback? onRefreshUsage;
+@@ -274,7 +277,9 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
+     final detail = usage.detail;
+     // Where it is compacted: as told, else where the reserve starts.
+     final compactAt =
+-        detail?.autoCompactAt ?? (reserved > 0 ? total - reserved : null);
++        widget.compactAt ??
++        detail?.autoCompactAt ??
++        (reserved > 0 ? total - reserved : null);
+     final left = compactAt == null ? null : math.max(0, compactAt - used);
+     final stats = widget.stats;
+     final picked = parts.where((p) => p.key == _picked).firstOrNull;
+@@ -372,7 +377,9 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
+                 ),
+               ),
+             ),
+-            if (parts.length > 1 || reserved > 0) ...[
++            if (parts.length > 1 ||
++                reserved > 0 ||
++                (parts.isNotEmpty && usage.segments.isNotEmpty)) ...[
+               const SizedBox(height: 8),
+               LayoutBuilder(
+                 builder: (context, constraints) {
+@@ -548,16 +555,15 @@ class _PartCell extends StatelessWidget {
+                   style: mono.copyWith(color: AppColors.textFaint),
+                 ),
+               ),
+-              SizedBox(
+-                width: 14,
+-                child: onTap == null
+-                    ? null
+-                    : Icon(
+-                        picked ? Codicons.chevronUp : Codicons.chevronDown,
+-                        size: 11,
+-                        color: AppColors.textFaint,
+-                      ),
+-              ),
++              if (onTap != null)
++                SizedBox(
++                  width: 14,
++                  child: Icon(
++                    picked ? Codicons.chevronUp : Codicons.chevronDown,
++                    size: 11,
++                    color: AppColors.textFaint,
++                  ),
++                ),
+             ],
+           ),
+         ),
+diff --git a/lib/chat/panels/reply_suggestion_bar.dart b/lib/chat/panels/reply_suggestion_bar.dart
+index 5db1553..fccc826 100644
+--- a/lib/chat/panels/reply_suggestion_bar.dart
++++ b/lib/chat/panels/reply_suggestion_bar.dart
+@@ -32,6 +32,7 @@ class ReplySuggestionBar extends StatefulWidget {
+     required this.onToggle,
+     required this.onSend,
+     this.picked = const [],
++    this.flat = false,
+     this.playKey,
+   });
+ 
+@@ -42,6 +43,7 @@ class ReplySuggestionBar extends StatefulWidget {
+ 
+   /// Those in the composer, as put in.
+   final List<String> picked;
++  final bool flat;
+ 
+   /// What they are shown for (a conversation's, and these suggestions):
+   /// played in once for each; null, each time.
+@@ -124,6 +126,7 @@ class _ReplySuggestionBarState extends State<ReplySuggestionBar>
+               animation: _of(i),
+               still: still,
+               child: _Pill(
++                flat: widget.flat,
+                 text: said,
+                 picked: widget.picked.contains(said),
+                 onTap: () => widget.onPick(said),
+@@ -173,6 +176,7 @@ class _Entering extends AnimatedWidget {
+ 
+ class _Pill extends StatefulWidget {
+   const _Pill({
++    required this.flat,
+     required this.text,
+     required this.picked,
+     required this.onTap,
+@@ -181,6 +185,7 @@ class _Pill extends StatefulWidget {
+   });
+ 
+   final String text;
++  final bool flat;
+   final bool picked;
+   final VoidCallback onTap;
+   final VoidCallback onToggle;
+@@ -245,18 +250,28 @@ class _PillState extends State<_Pill> {
+               duration: const Duration(milliseconds: 150),
+               curve: Curves.easeOut,
+               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+-              decoration: ThicknessBorderDecoration.fromSurface(
+-                // Hovered, the hover's tint over the fill, not in its
+-                // place: the tint is faint, and on its way to it the
+-                // fill would turn see-through, the page dark through it.
+-                color: hovered ? hoveredFill : fill,
+-                // A pill on one line; on more, its corners as round.
+-                borderRadius: 13,
+-                isDark: isDark,
+-                emphasized: hovered || widget.picked,
+-                tint: widget.picked ? colors['focusBorder'] : null,
+-                tintStrength: 0.65,
+-              ),
++              decoration: widget.flat
++                  ? BoxDecoration(
++                      color: hovered ? hoveredFill : fill,
++                      border: Border.all(
++                        color: widget.picked
++                            ? colors['focusBorder']
++                            : AppColors.bubbleBorder(),
++                      ),
++                      borderRadius: BorderRadius.circular(13),
++                    )
++                  : ThicknessBorderDecoration.fromSurface(
++                      // Hovered, the hover's tint over the fill, not in its
++                      // place: the tint is faint, and on its way to it the
++                      // fill would turn see-through, the page dark through it.
++                      color: hovered ? hoveredFill : fill,
++                      // A pill on one line; on more, its corners as round.
++                      borderRadius: 13,
++                      isDark: isDark,
++                      emphasized: hovered || widget.picked,
++                      tint: widget.picked ? colors['focusBorder'] : null,
++                      tintStrength: 0.65,
++                    ),
+               child: Text(
+                 line,
+                 style: TextStyle(
+diff --git a/lib/chat/step_folds.dart b/lib/chat/step_folds.dart
+index 386b036..bb97a76 100644
+--- a/lib/chat/step_folds.dart
++++ b/lib/chat/step_folds.dart
+@@ -79,6 +79,7 @@ class StepFolds {
+     int count,
+     ChatItem Function(int index) itemAt, {
+     required bool live,
++    bool collapseSummaries = false,
+   }) {
+     final items = [for (var i = 0; i < count; i++) itemAt(i)];
+     final steps = List<StepFold?>.filled(count, null);
+@@ -216,7 +217,10 @@ class StepFolds {
+           .sublist(start, answer)
+           .where((item) => item is! ThinkingItem)
+           .length;
+-      if (shown < 2) continue;
++      final singleStep = collapseSummaries && answer > start && !message.stopped;
++      if (shown < 2 && !singleStep) {
++        continue;
++      }
+       final fold = StepFold(
+         StepFoldKind.work,
+         start,
+@@ -227,6 +231,36 @@ class StepFolds {
+       work.fillRange(start, answer, fold);
+     }
+ 
++    // A Link page can begin halfway through a turn. Its prompt and the
++    // elapsed time may not have arrived, even though the final answer has.
++    // Keep the original row indexes so paging and message edits still work.
++    if (collapseSummaries) {
++      var start = 0;
++      for (var i = 0; i < count; i++) {
++        final item = items[i];
++        if (item is UserMessageItem || item is PlanItem || _isDivider(item)) {
++          start = i + 1;
++          continue;
++        }
++        if (item is! AssistantTextItem ||
++            (!item.finalReply && item.worked == null) ||
++            item.text.trim().isEmpty) {
++          continue;
++        }
++        if (start < i && work[start] == null && work[i] == null) {
++          final fold = StepFold(
++            StepFoldKind.work, start, i, worked: item.worked,
++          );
++          work.fillRange(start, i, fold);
++        }
++        start = i + 1;
++      }
++      // One click on the summary reveals the steps without a second fold.
++      for (var i = 0; i < count; i++) {
++        if (work[i] != null) steps[i] = null;
++      }
++    }
++
+     var liveEnd = count;
+     if (count > 0 && items[count - 1] is LiveStatusItem) liveEnd--;
+     return StepFolds._(
+diff --git a/lib/chat/widgets/fold_line.dart b/lib/chat/widgets/fold_line.dart
+index 7d81432..4ddce4b 100644
+--- a/lib/chat/widgets/fold_line.dart
++++ b/lib/chat/widgets/fold_line.dart
+@@ -167,7 +167,7 @@ class WorkFoldLine extends StatelessWidget {
+     this.stopped = false,
+   });
+ 
+-  final Duration worked;
++  final Duration? worked;
+ 
+   /// The user stopped the turn: "Stopped after 4m 32s".
+   final bool stopped;
+@@ -189,7 +189,7 @@ class WorkFoldLine extends StatelessWidget {
+   /// The line as text, e.g. for copying; in [l10n]'s language (English
+   /// when null).
+   static String text(
+-    Duration worked,
++    Duration? worked,
+     TurnEdits edits, {
+     StepTally? tally,
+     AppLocalizations? l10n,
+@@ -213,9 +213,10 @@ class WorkFoldLine extends StatelessWidget {
+ 
+   static String _worked(
+     AppLocalizations l10n,
+-    Duration worked, {
++    Duration? worked, {
+     required bool stopped,
+   }) {
++    if (worked == null) return l10n.agentStateDone;
+     final duration = AgentStep.formatDuration(worked, l10n: l10n);
+     return stopped ? l10n.turnStopped(duration) : l10n.turnWorked(duration);
+   }
+diff --git a/lib/chat/widgets/turn_footer.dart b/lib/chat/widgets/turn_footer.dart
+index 274e3b6..7939368 100644
+--- a/lib/chat/widgets/turn_footer.dart
++++ b/lib/chat/widgets/turn_footer.dart
+@@ -57,6 +57,7 @@ abstract final class LiveTurnStatsSetting {
+ class TurnFooter extends StatelessWidget {
+   const TurnFooter({
+     super.key,
++    this.preferDuration = false,
+     this.answer,
+     this.onRetry,
+     this.onFork,
+@@ -70,6 +71,7 @@ class TurnFooter extends StatelessWidget {
+ 
+   /// What the copy button copies; no button when null.
+   final String? answer;
++  final bool preferDuration;
+ 
+   /// Runs the turn again from its message, as sent (#1251): the last turn,
+   /// stopped or failed, perhaps on another model now; no button when null.
+@@ -131,7 +133,8 @@ class TurnFooter extends StatelessWidget {
+                 if (onFork != null) _ForkButton(onTap: onFork),
+               ],
+             ),
+-          if (showTime && at != null) MessageTimeLabel(at: at, fontSize: 12),
++          if (showTime && at != null && (!preferDuration || worked == null))
++            MessageTimeLabel(at: at, fontSize: 12),
+           ..._stats(l10n),
+         ];
+         if (items.isEmpty) return const SizedBox.shrink();
+@@ -189,7 +192,9 @@ class TurnFooter extends StatelessWidget {
+         _Stat(
+           icon: _clockIcon,
+           text: AgentStep.formatDuration(worked, l10n: l10n),
+-          hint: l10n.turnDurationHint,
++          hint: preferDuration && at != null
++              ? MessageTimes.formatFull(at!)
++              : l10n.turnDurationHint,
+         ),
+       if (speed != null)
+         _Stat(
+diff --git a/lib/sidebar/sidebar.dart b/lib/sidebar/sidebar.dart
+index ad73b82..d704974 100644
+--- a/lib/sidebar/sidebar.dart
++++ b/lib/sidebar/sidebar.dart
+@@ -200,6 +200,14 @@ class SidebarLink {
+ /// project, date or status, pinned ones on top and archived ones tucked
+ /// away at the bottom.
+ class Sidebar extends StatefulWidget {
++  /// Shared with the controller, which has no local Workspace.
++  static Widget newChatButton(VoidCallback onTap) =>
++      _NewAgentButton(onTap: onTap, icon: Codicons.add);
++
++  static Widget navigation(IconData icon, String label, VoidCallback onTap,
++          {bool selected = false}) =>
++      _NavRow(icon: icon, label: label, onTap: onTap, selected: selected);
++
+   const Sidebar({
+     super.key,
+     required this.workspace,
+@@ -3333,9 +3341,10 @@ const _newChatIconSvg =
+     'a1 1 0 0 0 .783.377c.35 0 .766-.334 1.599-1"/></svg>';
+ 
+ class _NewAgentButton extends StatefulWidget {
+-  const _NewAgentButton({required this.onTap});
++  const _NewAgentButton({required this.onTap, this.icon});
+ 
+   final VoidCallback onTap;
++  final IconData? icon;
+ 
+   @override
+   State<_NewAgentButton> createState() => _NewAgentButtonState();
+@@ -3391,12 +3400,15 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
+               ),
+               child: Row(
+                 children: [
+-                  SvgPicture.string(
+-                    _newChatIconSvg,
+-                    width: 16,
+-                    height: 16,
+-                    colorFilter: ColorFilter.mode(foreground, BlendMode.srcIn),
+-                  ),
++                  if (widget.icon case final icon?)
++                    Icon(icon, color: foreground, size: 16)
++                  else
++                    SvgPicture.string(
++                      _newChatIconSvg,
++                      width: 16,
++                      height: 16,
++                      colorFilter: ColorFilter.mode(foreground, BlendMode.srcIn),
++                    ),
+                   const SizedBox(width: 6),
+                   Expanded(
+                     child: Text(

@@ -1,0 +1,663 @@
+import 'strings.dart';
+
+import 'dart:async';
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:bao_link/bao_link_io.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+typedef Json = Map<String, dynamic>;
+typedef Bind = Future<LinkNode> Function(LinkIdentity key, List<String> relays);
+Json map(Object? data) => data is Json ? data : {};
+
+String describe(Object error) => switch (error) {
+  LinkRemoteException(:final code, :final message) => switch (code) {
+    'unpaired' => ui('对方已解除配对，请重新配对'),
+    'badToken' => ui('二维码已失效，请重新显示二维码并复制链接'),
+    'busy' => ui('对方正在处理其他请求，请稍后重试'),
+    'notPairing' => ui('请先在对方电脑上显示配对二维码'),
+    'rejected' => ui('对方拒绝了配对'),
+    'unknown' => ui('请升级对方电脑上的 BaoCode'),
+    _ => message,
+  },
+  PairingVersionException() => ui('配对协议版本不兼容，请更新 BaoCode'),
+  FormatException() => ui('无法识别，请检查配对链接或二维码'),
+  TimeoutException() => ui('连接超时，请检查网络及对方电脑状态'),
+  LinkClosedException() => ui('连接已断开'),
+  _ => error.toString(),
+};
+
+class LinkStore {
+  LinkStore(this.file, this.key);
+  final File file;
+  final LinkIdentity key;
+  final hosts = <String, DeviceInfo>{};
+  // Link reports the desktop's unread status. Each controller also keeps
+  // the revision it actually displayed, per host and session.
+  final seen = <String, Map<String, int>>{};
+  String? last, theme;
+  final preferences = ValueNotifier<int>(0);
+  String language = 'zh';
+  double fontScale = 1;
+  double codeSize = 13;
+  bool autoConnect = true;
+  bool discoverNearby = true;
+  bool confirmScreen = false;
+  bool notifyInput = true;
+  bool notifyDone = true;
+  bool notifyBots = true;
+  bool privateNotifications = false;
+  static const vault = MethodChannel('baoclient/windows');
+
+  void savePreferences() {
+    save();
+    preferences.value++;
+  }
+
+  void _restorePreferences(Json prefs) {
+    if (prefs['language'] case final String locale
+        when const {'system', 'zh', 'en'}.contains(locale)) {
+      language = locale;
+    }
+    if (prefs['fontScale'] case final num scale when scale.isFinite) {
+      fontScale = scale.clamp(0.85, 1.3).toDouble();
+    }
+    if (prefs['codeSize'] case final num points when points.isFinite) {
+      codeSize = points.clamp(10, 20).roundToDouble();
+    }
+    autoConnect = prefs['autoConnect'] != false;
+    discoverNearby = prefs['discoverNearby'] != false;
+    confirmScreen = prefs['confirmScreen'] == true;
+    notifyInput = prefs['notifyInput'] != false;
+    notifyDone = prefs['notifyDone'] != false;
+    notifyBots = prefs['notifyBots'] != false;
+    privateNotifications = prefs['privateNotifications'] == true;
+  }
+
+  static Future<LinkStore> load(Directory dir) async {
+    dir.createSync(recursive: true);
+    final file = File('${dir.path}/devices.json');
+    final LinkIdentity key;
+    if (Platform.isWindows) {
+      key = LinkIdentity.fromPrivateKey(
+        (await vault.invokeMethod<Uint8List>(
+          'identity',
+          LinkIdentity.generate().privateKey,
+        ))!,
+      );
+    } else {
+      final secret = File('${dir.path}/identity');
+      if (!secret.existsSync()) {
+        secret.createSync(exclusive: true);
+        final result = await Process.run('/bin/chmod', ['600', secret.path]);
+        if (result.exitCode != 0) {
+          secret.deleteSync();
+          throw 'Cannot secure identity';
+        }
+        secret.writeAsBytesSync(
+          LinkIdentity.generate().privateKey,
+          flush: true,
+        );
+      }
+      key = LinkIdentity.fromPrivateKey(secret.readAsBytesSync());
+    }
+    return LinkStore.read(file, key);
+  }
+
+  factory LinkStore.read(File file, LinkIdentity key) {
+    final store = LinkStore(file, key);
+    if (file.existsSync()) {
+      final json = map(jsonDecode(file.readAsStringSync()));
+      store._restorePreferences(map(json['preferences']));
+      if (json['theme'] == 'Bao Light' || json['theme'] == 'Bao Dark') {
+        store.theme = json['theme'];
+      }
+      for (final e in map(json['hosts']).entries) {
+        if (keyOfDeviceId(e.key) != null) {
+          store.hosts[e.key] = DeviceInfo.fromJson(map(e.value));
+          final entries = map(map(json['seen'])[e.key]);
+          store.seen[e.key] = {
+            for (final entry in entries.entries)
+              if (entry.value is int) entry.key: entry.value as int,
+          };
+        }
+      }
+      if (store.hosts.containsKey(json['last'])) store.last = json['last'];
+    }
+    return store;
+  }
+
+  void save() {
+    final tmp = File('${file.path}.tmp');
+    tmp.writeAsStringSync(
+      jsonEncode({
+        'last': last,
+        'theme': ?theme,
+        'preferences': {
+          'language': language,
+          'fontScale': fontScale,
+          'codeSize': codeSize,
+          'autoConnect': autoConnect,
+          'discoverNearby': discoverNearby,
+          'confirmScreen': confirmScreen,
+          'notifyInput': notifyInput,
+          'notifyDone': notifyDone,
+          'notifyBots': notifyBots,
+          'privateNotifications': privateNotifications,
+        },
+        'seen': seen,
+        'hosts': hosts.map((k, v) => MapEntry(k, v.toJson())),
+      }),
+      flush: true,
+    );
+    tmp.renameSync(file.path);
+  }
+}
+
+class Controller extends ChangeNotifier {
+  Controller(this.store, {Bind? bind})
+    : bind =
+          bind ??
+          ((key, relays) =>
+              IrohLinkNode.bind(identity: key, relays: relays, portmap: false));
+  final LinkStore store;
+  final Bind bind;
+  LinkNode? _node;
+  LinkPeer? _peer;
+  Timer? _retry;
+  int? get retryIn => _retry == null ? null : _retrySeconds;
+  int _retrySeconds = 0;
+  String phase = '';
+  int _epoch = 0, _delay = 2;
+  String? device, error, code;
+  bool approval = false, busy = false, online = false;
+  DeviceInfo? target;
+  LinkState? state;
+  LinkPath route = LinkPath.none;
+  final nearby = <String, LinkAdvert>{};
+  String? session, project, group, bot, creating;
+  LinkSessionUpdate? update;
+  List<Object?> items = [];
+  final messages = <int, LinkGroupMessage>{};
+  bool earlier = false;
+  int prepended = 0;
+  int _selection = 0;
+  final drafts = <String, String>{};
+  LinkPeer get peer {
+    if (!online || _peer == null) throw const LinkClosedException();
+    return _peer!;
+  }
+
+  String get selection => '$device/$session/$bot/$group';
+  SessionSummary? get summary =>
+      state?.sessions.where((s) => s.id == session).firstOrNull;
+  bool isUnread(SessionSummary s) {
+    final viewed = store.seen[device]?[s.id];
+    return s.unread &&
+        (viewed == null || s.updatedAt.millisecondsSinceEpoch > viewed);
+  }
+
+  void markViewed() {
+    final host = device;
+    final current = summary;
+    if (!online ||
+        host == null ||
+        current == null ||
+        update?.session != current.id ||
+        !isUnread(current)) {
+      return;
+    }
+    final seen = store.seen[host] ??= {};
+    seen.remove(current.id);
+    seen[current.id] = current.updatedAt.millisecondsSinceEpoch;
+    if (seen.length > 1000) seen.remove(seen.keys.first);
+    try {
+      store.save();
+    } on FileSystemException {
+      error = ui('无法保存本地已读状态');
+    }
+    notifyListeners();
+  }
+
+  String get status => online
+      ? switch (route.kind) {
+          LinkPathKind.lan => ui('局域网直连'),
+          LinkPathKind.relay => ui('经中继'),
+          LinkPathKind.direct => ui('直连'),
+          _ => ui('已连接'),
+        }
+      : code != null
+      ? ui('核对安全码')
+      : busy
+      ? ui('正在连接…')
+      : _retry != null
+      ? ui('等待重连')
+      : ui('未连接');
+
+  void resetSelection() {
+    _selection++;
+    creating = null;
+    session = project = bot = group = null;
+    update = null;
+    items = [];
+    messages.clear();
+    earlier = false;
+    prepended = 0;
+  }
+
+  void disconnect({bool clear = true}) {
+    _epoch++;
+    _retry?.cancel();
+    _retry = null;
+    _peer?.close();
+    _peer = null;
+    _node?.close();
+    _node = null;
+    route = LinkPath.none;
+    busy = online = approval = false;
+    code = null;
+    phase = '';
+    error = null;
+    if (clear) {
+      state = null;
+      target = null;
+      device = null;
+      resetSelection();
+      _delay = 2;
+    }
+    notifyListeners();
+  }
+
+  Future<void> pair(String uri) async {
+    final o = PairingOffer.parse(uri.trim());
+    if (o.expiredAt(DateTime.now())) throw ui('配对链接已过期，请重新复制');
+    await connect(o.id, offer: o);
+  }
+
+  Future<void> connect(
+    String id, {
+    PairingOffer? offer,
+    LinkAdvert? advert,
+    bool retry = false,
+  }) async {
+    final saved = store.hosts[id];
+    final info = offer != null
+        ? DeviceInfo(
+            name: offer.name,
+            kind: '',
+            system: '',
+            relays: offer.relays,
+            addrs: offer.addrs,
+            direct: offer.direct,
+          )
+        : advert != null
+        ? DeviceInfo(
+            name: advert.name,
+            kind: '',
+            system: '',
+            addrs: advert.addrs,
+            direct: true,
+          )
+        : saved;
+    if (info == null) return;
+    if (busy && device == id && offer == null && advert == null) return;
+    disconnect(clear: !retry || device != id);
+    final epoch = _epoch;
+    device = id;
+    target = info;
+    phase = ui('正在启动加密连接');
+    busy = true;
+    notifyListeners();
+    try {
+      final relays = info.direct
+          ? <String>[]
+          : filterActiveRelays(
+              info.relays.isEmpty ? defaultLinkRelays : info.relays,
+            );
+      final binding = bind(store.key, relays);
+      final node = await binding.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          binding.then((lateNode) => lateNode.close()).ignore();
+          throw TimeoutException('bind');
+        },
+      );
+      if (epoch != _epoch) {
+        await node.close();
+        return;
+      }
+      _node = node;
+      phase = relays.isEmpty ? ui('正在尝试直连') : ui('正在尝试直连和中继');
+      notifyListeners();
+      final conn = await node.connect(
+        LinkAddress(
+          id,
+          relays: relays,
+          addrs: {...?nearby[id]?.addrs, ...info.addrs}.toList(),
+        ),
+      );
+      if (epoch != _epoch) {
+        conn.close();
+        return;
+      }
+      if (conn.remote != id) {
+        conn.close();
+        throw ui('电脑身份验证失败');
+      }
+      phase = ui('正在验证电脑身份');
+      notifyListeners();
+      final p = await LinkPeer.connect(conn, mirror: LinkSessionMirror())
+          .timeout(
+            const Duration(seconds: 10),
+            onTimeout: () {
+              conn.close();
+              throw TimeoutException('open');
+            },
+          );
+      if (epoch != _epoch) {
+        await p.close();
+        return;
+      }
+      _peer = p;
+      conn.paths.listen((path) {
+        if (epoch == _epoch) {
+          route = path;
+          notifyListeners();
+        }
+      }, onError: (_) {});
+      p.done.then((_) {
+        if (epoch == _epoch) {
+          _failed(const LinkClosedException(), retry: online || retry);
+        }
+      });
+      p.events.listen((event) {
+        if (epoch != _epoch) return;
+        if (event.name == LinkEvents.unpaired) {
+          _failed(const LinkRemoteException('unpaired', ''), retry: false);
+          return;
+        }
+        if (!online) return;
+        try {
+          _event(event);
+        } catch (e) {
+          error = describe(e);
+          notifyListeners();
+        }
+      });
+      final hello = map(
+        await p.call(LinkMethods.hello, {
+          'name': '${Platform.localHostname} · BaoClient',
+          'system': Platform.operatingSystem,
+          'ack': true,
+          if (offer != null) 'token': encodeKey(offer.token),
+          if (advert != null) 'request': true,
+        }),
+      );
+      if (epoch != _epoch) return;
+      target = DeviceInfo.fromJson(map(hello['device']));
+      if (hello['pairing'] == true) {
+        if (offer == null && advert == null) throw ui('需要重新配对');
+        code = safetyCode(keyOfDeviceId(id)!, store.key.publicKey).join('   ');
+        approval = hello['approval'] == true;
+        busy = false;
+        notifyListeners();
+      } else {
+        await _ready(epoch);
+      }
+    } catch (e) {
+      if (epoch == _epoch) _failed(e, retry: offer == null && advert == null);
+    }
+  }
+
+  Future<void> confirm() async {
+    if (code == null || busy) return;
+    final epoch = _epoch;
+    busy = true;
+    notifyListeners();
+    try {
+      await _peer!.call(LinkMethods.confirm, {}, const Duration(minutes: 3));
+      if (epoch == _epoch) await _ready(epoch);
+    } catch (e) {
+      if (epoch == _epoch) _failed(e, retry: false);
+    }
+  }
+
+  Future<void> _ready(int epoch) async {
+    final id = device!;
+    code = null;
+    phase = ui('正在同步项目和对话');
+    notifyListeners();
+    final info = target!;
+    final old = store.hosts[id];
+    store.hosts[id] = info.addrs.isEmpty && old != null
+        ? info.copyWith(addrs: old.addrs)
+        : info;
+    store.last = id;
+    store.save();
+    final snapshot = await _peer!.call(LinkMethods.state);
+    if (epoch != _epoch) return;
+    state = LinkState.fromJson(map(snapshot));
+    busy = false;
+    online = true;
+    _delay = 2;
+    notifyListeners();
+    try {
+      if (session != null) {
+        await open(session!, project, botId: bot);
+      } else if (group != null) {
+        await openGroup(group!);
+      }
+    } catch (e) {
+      if (epoch == _epoch) {
+        resetSelection();
+        error = describe(e);
+        notifyListeners();
+      }
+    }
+  }
+
+  void _failed(Object e, {required bool retry}) {
+    final revoked = e is LinkRemoteException && e.code == 'unpaired';
+    final step = online || code != null ? '' : phase;
+    disconnect(clear: false);
+    error = step.isEmpty || revoked ? describe(e) : '$step时失败，${describe(e)}';
+    if (revoked) {
+      resetSelection();
+      state = null;
+    }
+    if (!revoked && retry && store.hosts.containsKey(device)) {
+      _retrySeconds = _delay;
+      _retry = Timer(
+        Duration(seconds: _delay),
+        () => connect(device!, retry: true),
+      );
+      _delay = (_delay * 2).clamp(2, 30);
+    }
+    notifyListeners();
+  }
+
+  void resume() {
+    _node?.networkChanged();
+    if (_retry != null) connect(device!, retry: true);
+  }
+
+  Future<void> forget(String id) async {
+    if (device == id) {
+      if (online) {
+        try {
+          await peer.call(LinkMethods.unpair);
+        } on LinkClosedException {
+          /* host may close immediately */
+        }
+      }
+      if (device == id) disconnect();
+    }
+    store.hosts.remove(id);
+    store.seen.remove(id);
+    if (store.last == id) store.last = null;
+    drafts.removeWhere((k, _) => k.startsWith('$id/'));
+    store.save();
+    notifyListeners();
+  }
+
+  Future<Json> call(String method, [Json params = const {}]) async {
+    final p = peer;
+    final answer = await p.call(method, params);
+    if (p != _peer) throw const LinkClosedException();
+    return map(answer);
+  }
+
+  Future<Json> act(String method, [Json params = const {}]) =>
+      call(method, {'session': session, ...params});
+
+  void _event(LinkEvent event) {
+    final data = map(event.data);
+    switch (event.name) {
+      case LinkEvents.state:
+        state = LinkState.fromJson(data);
+      case LinkEvents.group:
+        if (data['group'] != group) return;
+        _addMessages(data);
+      case LinkEvents.session:
+        if (data['session'] != session) return;
+        final u = LinkSessionUpdate.fromJson(data);
+        items = [...items.take(u.start), ...u.items];
+        update = u;
+        earlier = u.earlier ?? false;
+      case LinkEvents.earlier:
+        if (data['session'] != session) return;
+        prepended += (data['items'] as List).length;
+        items = [...data['items'] as List, ...items];
+        earlier = data['earlier'] == true;
+      case LinkEvents.resync:
+        if (data['session'] == session && session != null) {
+          act(LinkMethods.open, {'window': 50, 'have': []}).ignore();
+        }
+      default:
+        return;
+    }
+    notifyListeners();
+  }
+
+  void _addMessages(Json data) {
+    for (final value in data['messages'] as List) {
+      final m = LinkGroupMessage.fromJson(map(value));
+      messages[m.seq] = m;
+    }
+  }
+
+  void leave() {
+    if (online) {
+      if (session != null) act(LinkMethods.close).ignore();
+      if (group != null) {
+        call(LinkMethods.closeGroup, {'group': group}).ignore();
+      }
+    }
+    resetSelection();
+    notifyListeners();
+  }
+
+  Future<void> open(String? id, String? projectId, {String? botId}) async {
+    leave();
+    session = id;
+    project = projectId;
+    bot = botId;
+    notifyListeners();
+    if (id != null) {
+      final token = _selection;
+      try {
+        await act(LinkMethods.open, {'window': 50});
+      } catch (_) {
+        if (token == _selection) {
+          resetSelection();
+          notifyListeners();
+        }
+        rethrow;
+      }
+    }
+  }
+
+  Future<void> draft(String projectId) async {
+    if (creating != null) return;
+    // Keep the current conversation available until the host accepts the draft.
+    final token = ++_selection;
+    creating = projectId;
+    notifyListeners();
+    try {
+      final result = await call(LinkMethods.draft, {'project': projectId});
+      if (token != _selection) return;
+      final next = result['session'];
+      if (next is! String || next.isEmpty) throw ui('对方未返回新会话，请重试');
+      await open(next, projectId);
+    } finally {
+      if (token == _selection) {
+        creating = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> openGroup(String id) async {
+    leave();
+    group = id;
+    notifyListeners();
+    await history();
+  }
+
+  Future<void> history() async {
+    if (group == null) {
+      await act(LinkMethods.earlier);
+      return;
+    }
+    final token = _selection;
+    final result = await call(
+      messages.isEmpty ? LinkMethods.openGroup : LinkMethods.earlierGroup,
+      {
+        'group': group,
+        if (messages.isNotEmpty)
+          'before': messages.keys.reduce((a, b) => a < b ? a : b),
+      },
+    );
+    if (token != _selection) return;
+    _addMessages(result);
+    earlier = result['more'] == true;
+    notifyListeners();
+  }
+
+  Future<void> send(
+    String text, {
+    bool now = false,
+    List<Json> images = const [],
+    List<String> mentions = const [],
+    int? ref,
+    String? requestId,
+  }) async {
+    final token = _selection;
+    final result = await call(
+      group != null ? LinkMethods.sendGroup : LinkMethods.send,
+      {
+        'id': requestId ?? encodeKey(randomBytes(16)),
+        'text': text,
+        'ref': ?ref,
+        'group': ?group,
+        'session': ?session,
+        'bot': ?bot,
+        if (now) 'now': true,
+        if (images.isNotEmpty) 'images': images,
+        if (mentions.isNotEmpty) 'mentions': mentions,
+      },
+    );
+    if (token == _selection && group == null && result['session'] != session) {
+      await open(result['session'], project, botId: bot);
+    }
+  }
+
+  @override
+  void dispose() {
+    disconnect();
+    super.dispose();
+  }
+}

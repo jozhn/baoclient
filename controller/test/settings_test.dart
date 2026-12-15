@@ -1,0 +1,156 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:bao_link/bao_link.dart';
+import 'package:baoclient/client.dart';
+import 'package:baoclient/main.dart';
+import 'package:baocode/l10n/app_localizations.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  late Directory dir;
+  late File file;
+  late LinkIdentity key;
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('baoclient-prefs-');
+    file = File('${dir.path}/devices.json');
+    key = LinkIdentity.generate();
+  });
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  test('preferences survive a restart without changing saved hosts', () {
+    final id = LinkIdentity.generate().id;
+    final store = LinkStore(file, key);
+    store.hosts[id] = const DeviceInfo(
+      name: 'Desktop',
+      system: 'Windows',
+      kind: 'windows',
+    );
+    store
+      ..last = id
+      ..theme = 'Bao Dark'
+      ..language = 'en'
+      ..codeSize = 16
+      ..fontScale = 1.15
+      ..autoConnect = false
+      ..discoverNearby = false
+      ..confirmScreen = true
+      ..notifyInput = false
+      ..notifyDone = false
+      ..notifyBots = false
+      ..privateNotifications = true
+      ..savePreferences();
+    expect(store.preferences.value, 1);
+    final loaded = LinkStore.read(file, key);
+    expect(loaded.hosts[id]?.name, 'Desktop');
+    expect(loaded.last, id);
+    expect(loaded.theme, 'Bao Dark');
+    expect(loaded.language, 'en');
+    expect(loaded.codeSize, 16);
+    expect(loaded.fontScale, 1.15);
+    expect(loaded.autoConnect, isFalse);
+    expect(loaded.discoverNearby, isFalse);
+    expect(loaded.confirmScreen, isTrue);
+    expect(loaded.notifyInput, isFalse);
+    expect(loaded.notifyDone, isFalse);
+    expect(loaded.notifyBots, isFalse);
+    expect(loaded.privateNotifications, isTrue);
+    expect(file.readAsStringSync(), isNot(contains(encodeKey(key.privateKey))));
+  });
+
+  test('old pairing records load and invalid scales are bounded', () {
+    file.writeAsStringSync(jsonEncode({'hosts': {}, 'theme': 'Bao Light'}));
+    final previous = LinkStore.read(file, key);
+    expect(previous.fontScale, 1);
+    expect(previous.discoverNearby, isTrue);
+    expect(previous.autoConnect, isTrue);
+    file.writeAsStringSync(
+      jsonEncode({
+        'preferences': {'codeSize': -3, 'fontScale': 400, 'language': 'xx'},
+      }),
+    );
+    final bounded = LinkStore.read(file, key);
+    expect(bounded.fontScale, 1.3);
+    expect(bounded.codeSize, 10);
+    expect(bounded.language, 'zh');
+  });
+
+  testWidgets('search, switches, theme, narrow layout, and back', (
+    tester,
+  ) async {
+    final store = LinkStore(file, key);
+    final c = Controller(store);
+    final host = LinkIdentity.generate().id;
+    store.hosts[host] = const DeviceInfo(
+      name: 'MY-PC',
+      kind: 'windows',
+      system: 'Windows',
+    );
+    c.online = true;
+    c.device = host;
+    bool back = false;
+    String? theme;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(
+          body: SettingsView(
+            c: c,
+            pairing: () => const Text('pairing-body'),
+            onBack: () => back = true,
+            onTheme: (name) async {
+              theme = name;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('MY-PC'), findsOneWidget);
+    await tester.enterText(find.byType(EditableText).first, '指纹');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('settings-theme')), findsNothing);
+    Future<void> select(String id) async {
+      final item = find.byKey(ValueKey('settings-$id'));
+      await tester.ensureVisible(item);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    await select('security');
+    expect(find.text('端到端加密'), findsOneWidget);
+    await tester.tap(find.text('局域网发现'));
+    await tester.pumpAndSettle();
+    expect(LinkStore.read(file, key).discoverNearby, isFalse);
+    await select('theme');
+    final segmented = tester.widget<SettingsSegmented<String>>(
+      find.byType(SettingsSegmented<String>),
+    );
+    final next = segmented.value == 'Bao Dark' ? 'Bao Light' : 'Bao Dark';
+    await tester.tap(find.text(next));
+    await tester.pumpAndSettle();
+    expect(theme, next);
+    await tester.binding.setSurfaceSize(const Size(520, 450));
+    await tester.pumpAndSettle();
+    await select('size');
+    expect(find.byType(SettingsSlider), findsNWidgets(2));
+    await select('language');
+    expect(find.text('显示语言'), findsOneWidget);
+    await select('notices');
+    await tester.tap(find.text('等待处理'));
+    await tester.pumpAndSettle();
+    expect(store.notifyInput, isFalse);
+    await select('pair');
+    expect(find.text('pairing-body'), findsOneWidget);
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    expect(back, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await tester.binding.setSurfaceSize(null);
+    c.dispose();
+  });
+}

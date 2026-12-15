@@ -1,0 +1,40 @@
+name: baoclient
+description: Desktop companion for BaoCode Link
+publish_to: none
+version: 0.3.2+14
+environment:
+  sdk: ^3.13.4
+dependencies:
+  flutter_svg: ^2.3.0
+  bao_editor:
+    path: ../.build/bao/packages/bao_editor
+  baocode:
+    path: ../.build/bao
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  bao_link:
+    path: ../.build/bao/packages/bao_link
+  bao_screen:
+    path: ../.build/bao/packages/bao_screen
+  bonsoir: ^7.1.5
+  path_provider: ^2.1.5
+  file_selector: ^1.0.3
+  image: ^4.13.1
+  zxing2: ^0.2.4
+  diff_match_patch: ^0.4.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/app_icon.png
+    - assets/icons/
+    - assets/codicons/LICENSE
+  fonts:
+    - family: codicon
+      fonts:
+        - asset: assets/codicons/codicon.ttf
