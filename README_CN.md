@@ -70,6 +70,20 @@ Windows 将控制端密钥保存在凭据管理器的 `baoclient/link-v2` 条目
 
 在 Windows 上，关闭窗口会让 BaoClient 收入系统托盘并保持连接。右键点击托盘图标，选择「显示」恢复窗口，选择「退出」结束进程。语言、主题、字号和应用内通知可以在设置中调整。
 
+## 从 GitHub Actions 获取安装包
+
+打开 [Build BaoClient installers](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml)。维护者点击 **Run workflow** 后选择平台和架构。默认构建 Windows、macOS、Linux 各自的 x64 和 ARM64 版本，共六组。推送代码和提交 PR 都不会启动构建。
+
+在运行详情页的 **Artifacts** 中下载对应平台的产物，保存期为 14 天。每组产物包含 `SHA256SUMS.txt` 校验文件和两种包。
+
+| 平台 | 安装包 | 压缩包 |
+| --- | --- | --- |
+| Windows | Inno Setup EXE | 便携版 ZIP |
+| macOS | 带「应用程序」快捷方式的 DMG | 应用 ZIP |
+| Linux | DEB | tar.gz |
+
+Windows 和 Linux 安装包未签名。macOS 应用使用本地临时签名，未通过 Apple 公证。流水线从 `pubspec.yaml` 读取版本号，不创建 Tag，也不发布 Release。
+
 ## 从源码构建
 
 准备 Git、Flutter **3.47.5**（Dart **3.13.4**）和 rustup，通过 rustup 安装 Rust **1.97.1**。各平台的原生依赖见[桌面构建工作流](.github/workflows/baoclient.yml)。Windows x64 已在本机验证，macOS 和 Linux 仍需在对应系统上验证。

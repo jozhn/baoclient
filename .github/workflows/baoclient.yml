@@ -1,46 +1,132 @@
-name: baoclient
+name: Build BaoClient installers
+
 on:
   workflow_dispatch:
-  pull_request:
+    inputs:
+      platform:
+        description: Desktop platform
+        type: choice
+        options: [all, windows, linux, macos]
+        default: all
+        required: true
+      architecture:
+        description: CPU architecture
+        type: choice
+        options: [both, x64, arm64]
+        default: both
+        required: true
+
 permissions:
   contents: read
+
 jobs:
-  build:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      version: ${{ steps.targets.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: targets
+        shell: python
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ARCH: ${{ inputs.architecture }}
+        run: |
+          import json, os, pathlib, re
+          version = re.search(r'^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$', pathlib.Path('pubspec.yaml').read_text(), re.M)
+          if version is None:
+              raise SystemExit('Invalid pubspec.yaml version')
+          runners = {
+              'windows': {'x64': 'windows-latest', 'arm64': 'windows-11-arm'},
+              'linux': {'x64': 'ubuntu-24.04', 'arm64': 'ubuntu-24.04-arm'},
+              'macos': {'x64': 'macos-15-intel', 'arm64': 'macos-15'},
+          }
+          targets = [
+              dict(platform=p, arch=a, runner=r)
+              for p, arches in runners.items() for a, r in arches.items()
+              if os.environ['PLATFORM'] in ('all', p) and os.environ['ARCH'] in ('both', a)
+          ]
+          if not targets:
+              raise SystemExit('Unsupported platform or architecture')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('version=' + version[1], file=output)
+              print('matrix=' + json.dumps({'include': targets}), file=output)
+
+  package:
+    needs: plan
+    name: ${{ matrix.platform }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows
-          - os: macos-latest
-            platform: macos
-          - os: ubuntu-24.04
-            platform: linux
-    runs-on: ${{ matrix.os }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      PLATFORM: ${{ matrix.platform }}
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      RUSTUP_TOOLCHAIN: '1.97.1'
     steps:
-      - uses: actions/checkout@v5
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          flutter-version: '3.47.5'
-          cache: true
-      - run: dart tool/prepare.dart
-      - run: rustup toolchain install 1.97.1 --profile minimal
-      - if: runner.os == 'Linux'
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxtst-dev libxrandr-dev
-      - run: flutter pub get
-      - run: dart analyze
-      - run: flutter test
-      - run: flutter build ${{ matrix.platform }} --release --no-tree-shake-icons
-      - if: runner.os == 'Linux'
-        run: tar -czf baoclient-linux.tar.gz -C build/linux/x64/release/bundle .
-      - if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent build/macos/Build/Products/Release/BaoClient.app baoclient-macos.zip
-      - if: runner.os == 'Windows'
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath baoclient-windows.zip
-      - uses: actions/upload-artifact@v4
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxtst-dev libxrandr-dev dpkg-dev desktop-file-utils
+      - name: Set up Flutter for the native runner architecture
+        shell: bash
+        run: |
+          git clone --quiet --depth 1 --branch 3.47.5 https://github.com/flutter/flutter.git .build/flutter
+          flutter_bin="$PWD/.build/flutter/bin"
+          if [[ "$RUNNER_OS" == Windows ]]; then flutter_bin=$(cygpath -w "$flutter_bin"); fi
+          echo "$flutter_bin" >> "$GITHUB_PATH"
+      - name: Prepare toolchains and dependencies
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          flutter --version
+          flutter precache --${{ matrix.platform }}
+          dart tool/prepare.dart
+          flutter pub get --enforce-lockfile
+      - name: Analyze
+        run: dart analyze
+      - name: Test
+        run: flutter test --no-pub
+      - name: Build desktop application
+        run: flutter build ${{ matrix.platform }} --release --no-pub --no-tree-shake-icons
+      - name: Create Windows installer and portable ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tool/package_windows.ps1 -Arch $env:ARCH -Version $env:VERSION
+      - name: Create Linux DEB and tarball
+        if: runner.os == 'Linux'
+        run: bash tool/package_linux.sh "$VERSION" "$ARCH"
+      - name: Create macOS DMG and app ZIP
+        if: runner.os == 'macOS'
+        run: bash tool/package_macos.sh "$VERSION" "$ARCH"
+      - name: Check packages and write SHA-256 manifest
+        shell: python
+        run: |
+          import hashlib, os, pathlib
+          folder = pathlib.Path('build/installers')
+          files = sorted(folder.glob('BaoClient-*'))
+          expected = {'windows': {'.exe', '.zip'}, 'macos': {'.dmg', '.zip'}, 'linux': {'.deb', '.gz'}}
+          if len(files) != 2 or {f.suffix for f in files} != expected[os.environ['PLATFORM']]:
+              raise SystemExit(f'Unexpected packages: {files}')
+          with (folder / 'SHA256SUMS.txt').open('w', encoding='utf8', newline='\n') as sums:
+              for f in files:
+                  if f.stat().st_size < 1024 * 1024:
+                      raise SystemExit(f'Incomplete package: {f}')
+                  print(hashlib.sha256(f.read_bytes()).hexdigest(), f.name, sep='  ', file=sums)
+      - name: Upload installer, archive and checksums
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: baoclient-${{ matrix.platform }}
-          path: baoclient-${{ matrix.platform }}.*
+          name: BaoClient-${{ env.VERSION }}-${{ matrix.platform }}-${{ matrix.arch }}
+          path: build/installers/
+          compression-level: 0
           if-no-files-found: error
+          retention-days: 14

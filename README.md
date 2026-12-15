@@ -70,6 +70,20 @@ The reply footer shows elapsed time, token speed, estimated cost, and token coun
 
 On Windows, closing the window keeps BaoClient connected in the system tray. Select **Show** to reopen it or **Exit** to quit. The settings sidebar also lets you change the language, theme, font size, and in-app notifications.
 
+## Download a build from GitHub Actions
+
+Open [Build BaoClient installers](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml). A maintainer can select **Run workflow** and choose a platform and architecture. The defaults build all six combinations of Windows, macOS, Linux and x64 or ARM64. Pushes and pull requests do not start builds.
+
+Download the matching artifact from the run summary within 14 days. Each contains `SHA256SUMS.txt` and two packages.
+
+| Platform | Installer | Archive |
+| --- | --- | --- |
+| Windows | Inno Setup EXE | Portable ZIP |
+| macOS | DMG with an Applications shortcut | App ZIP |
+| Linux | Debian package | tar.gz |
+
+Windows installers are unsigned. macOS apps are signed locally with an ad hoc identity and have no Apple notarization. Linux packages are unsigned. The workflow reads the version from `pubspec.yaml` and does not create a tag or publish a release.
+
 ## Build from source
 
 Use Git, Flutter **3.47.5** with Dart **3.13.4**, and Rust **1.97.1** via rustup. The [desktop build workflow](.github/workflows/baoclient.yml) lists the native dependencies for each platform. Windows x64 has been tested locally. The macOS and Linux targets still need verification on those systems.
