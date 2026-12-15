@@ -203,7 +203,12 @@ class BaoApp extends StatelessWidget {
                   left: 12,
                   child: Align(
                     alignment: Alignment.bottomRight,
-                    child: IdeNotificationToasts(notifications: notices),
+                    // This overlay is outside the route's Scaffold. Give it
+                    // the same text defaults as the rest of the workbench.
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: IdeNotificationToasts(notifications: notices),
+                    ),
                   ),
                 ),
               ],
@@ -587,7 +592,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           ui('关于 BaoClient'),
           () => showIdeDialog(
             context,
-            message: 'BaoClient 0.3.2',
+            message: 'BaoClient 0.3.3',
             detail: ui('基于 BaoCode 与 Bao Link 的桌面控制器'),
             buttons: [ui('关闭')],
             cancel: null,

@@ -5,6 +5,7 @@ import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/chat/widgets/assistant_text.dart';
 import 'package:baocode/ide/ide_hover.dart';
+import 'package:baocode/ide/ide_notifications.dart';
 import 'package:baocode/chat/message_times.dart';
 import 'package:baocode/chat/widgets/turn_footer.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
@@ -404,7 +405,36 @@ void main() {
       expect(tester.getTopLeft(pill).dx, closeTo(left, 0.1));
     }
 
+    Future<void> checkToast(String variant) async {
+      const message = '运行结束 · 优化文件搜索体验';
+      var viewed = false;
+      notices.notify(
+        IdeSeverity.info,
+        message,
+        primary: [IdeNotificationAction('查看', () => viewed = true)],
+      );
+      await tester.pumpAndSettle();
+      final body = find.text(message);
+      final action = find.descendant(
+        of: find.byType(IdeNotificationToasts),
+        matching: find.text('查看'),
+      );
+      expect(body, findsOneWidget);
+      expect(action, findsOneWidget);
+      await shot('notification-$variant');
+      for (final target in [body, action]) {
+        final style = DefaultTextStyle.of(tester.element(target)).style;
+        expect(style.decoration ?? TextDecoration.none, TextDecoration.none);
+        expect(style.fontWeight, FontWeight.normal);
+      }
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(viewed, isTrue);
+      expect(body, findsNothing);
+    }
+
     checkAlignment();
+    await checkToast('light');
     await shot('alignment031');
     await tester.tap(find.text('Studio PC').last);
     await tester.pumpAndSettle();
@@ -562,6 +592,7 @@ void main() {
     await tester.runAsync(() => theme.setColorTheme('Bao Dark'));
     await tester.pumpAndSettle();
     checkAlignment();
+    await checkToast('dark');
     await tester.tap(find.byType(ContextMeter));
     await tester.pumpAndSettle();
     await shot('limits024-dark');
