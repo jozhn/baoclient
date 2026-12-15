@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:bao_link/bao_link_io.dart';
 import 'package:baoclient/client.dart';
@@ -16,11 +17,8 @@ void main() {
     expires: DateTime(2020),
     relays: defaultLinkRelays,
   );
-  test('decode pairing URL from QR screenshot', () {
-    final code = qr.Encoder.encode(
-      expired.uri,
-      qr.ErrorCorrectionLevel.m,
-    ).matrix!;
+  void checkScreenshot(String uri) {
+    final code = qr.Encoder.encode(uri, qr.ErrorCorrectionLevel.m).matrix!;
     final png = img.Image(
       width: (code.width + 8) * 5,
       height: (code.height + 8) * 5,
@@ -40,7 +38,22 @@ void main() {
         }
       }
     }
-    expect(scan(img.encodePng(png)), expired.uri);
+    expect(scan(img.encodePng(png)), uri);
+  }
+
+  test('decode pairing URL from QR screenshot', () {
+    checkScreenshot(expired.uri);
+  });
+  test('read a cropped QR when automatic grid detection fails', () {
+    checkScreenshot(
+      PairingOffer(
+        name: '工作电脑',
+        key: LinkIdentity.fromPrivateKey(Uint8List(32)).publicKey,
+        token: Uint8List(16)..[0] = 12,
+        expires: DateTime(2020),
+        relays: defaultLinkRelays,
+      ).uri,
+    );
   });
   test('reject expired codes before network access', () async {
     final c = Controller(

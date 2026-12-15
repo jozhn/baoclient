@@ -261,9 +261,20 @@ String scan(Uint8List bytes) {
         .buffer
         .asInt32List(),
   );
-  return qr.QRCodeReader()
-      .decode(qr.BinaryBitmap(qr.GlobalHistogramBinarizer(source)))
-      .text;
+  final bitmap = qr.BinaryBitmap(qr.GlobalHistogramBinarizer(source));
+  final reader = qr.QRCodeReader();
+  try {
+    return reader.decode(bitmap).text;
+  } on qr.ReaderException {
+    // For a tightly cropped QR export, sample the module grid directly
+    // if the detector mistook part of the payload for a finder pattern.
+    return reader
+        .decode(
+          bitmap,
+          hints: qr.DecodeHints()..put(qr.DecodeHintType.pureBarcode),
+        )
+        .text;
+  }
 }
 
 class Workbench extends StatefulWidget {
