@@ -453,9 +453,9 @@ void main() {
         await settle();
       }
 
-      Future<void> save(String scene) async {
+      Future<void> save(String scene, {bool animate = false}) async {
         debugPrint('Capturing $scene');
-        await settle();
+        if (!animate) await settle();
         await tester.runAsync(() async {
           final box =
               key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
@@ -495,6 +495,19 @@ void main() {
       await settle();
       await click(find.byType(ContextMeter));
       await save('usage');
+      await click(find.byType(ContextMeter));
+      await tester.runAsync(() => theme.setColorTheme('Bao Light'));
+      await settle();
+      await click(find.text(c.t('Search', '搜索')));
+      await save('search');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle();
+      await click(find.byIcon(Codicons.settingsGear));
+      await tester.tap(find.byKey(const ValueKey('settings-appearance')));
+      await tester.pump();
+      // The loader previews animate continuously while this page is visible.
+      await tester.pump(const Duration(milliseconds: 400));
+      await save('appearance', animate: true);
       await tester.pumpWidget(const SizedBox());
       c.dispose();
     });

@@ -6,11 +6,29 @@
 
 在工作站上启动编程任务，出门后用笔记本打开 BaoClient，就能继续提问、处理权限请求、查看智能体改过的文件，决定哪些修改要保留。项目、智能体和模型配置都留在工作站上。
 
-[配对两台电脑](#配对两台电脑) · [审查变更](#审查变更) · [从源码构建](#从源码构建) · [下载 BaoCode](https://baocode.dev/zh/download)
+**[下载最新版](https://github.com/jozhn/baoclient/releases/latest)** · [配对两台电脑](#配对两台电脑) · [审查变更](#审查变更) · [从源码构建](#从源码构建) · [下载 BaoCode](https://baocode.dev/zh/download)
 
 ![浅色主题下的 BaoClient。左侧是项目和会话，中间讨论累计爬升的计算，右侧打开了远端的 TypeScript 文件。](docs/screenshots/workspace-zh.png)
 
 *截图由 Windows 版 BaoClient 的 Flutter 界面渲染，使用示例项目、对话和用量数据。*
+
+## 下载 BaoClient
+
+在控制端安装 BaoClient。被控端需要运行 [BaoCode](https://baocode.dev/zh/download)。[最新正式版](https://github.com/jozhn/baoclient/releases/latest)提供以下安装包和压缩包。
+
+| 系统 | 安装包 | 压缩包 |
+| --- | --- | --- |
+| Windows x64 | [安装程序](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-x64-setup.exe) | [便携版 ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-x64-portable.zip) |
+| Windows ARM64 | [安装程序](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-arm64-setup.exe) | [便携版 ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-arm64-portable.zip) |
+| macOS · Apple 芯片和 Intel | [通用版 DMG](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-macos-universal.dmg) | [应用 ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-macos-universal.zip) |
+| Linux x64 | [DEB](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-amd64.deb) | [tar.gz](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-amd64.tar.gz) |
+| Linux ARM64 | [DEB](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-arm64.deb) | [tar.gz](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-arm64.tar.gz) |
+
+多数 Intel 和 AMD 电脑选 **x64**。Windows 便携版请完整解压后运行 `BaoClient.exe`。Mac 上打开 DMG，拖入「应用程序」。Debian 和 Ubuntu 用户可直接选择 DEB。
+
+**v0.1.0** · [更新说明](https://github.com/jozhn/baoclient/releases/tag/v0.1.0) · [SHA-256 校验文件](https://github.com/jozhn/baoclient/releases/download/v0.1.0/SHA256SUMS.txt)
+
+Windows 和 Linux 安装包未签名。macOS 应用使用临时签名，未经 Apple 公证。首次打开时，系统可能提示无法验证开发者。
 
 ## 配对两台电脑
 
@@ -18,8 +36,6 @@
 | --- | --- |
 | **被控端** · 运行项目的电脑 | 安装支持 Link v2 的 BaoCode，打开项目，配置好智能体或模型。连接期间保持 BaoCode 运行。 |
 | **控制端** · 你手边的电脑 | 运行 Windows、macOS 或 Linux 版 BaoClient。可以直接使用被控端已安装的 Claude Code。 |
-
-如果拿到的是 Windows 压缩包，先完整解压，再运行 `BaoClient.exe`。自行编译请看[从源码构建](#从源码构建)。
 
 1. **在被控端**打开 BaoCode 的「设置 → 手机」，开启「允许手机连接」，依次点击「显示二维码 → 复制链接」。BaoClient 和手机端共用这套配对流程。
 2. **在控制端**进入 BaoClient 的「配对新电脑」，粘贴链接，点击「连接电脑」。也可以直接打开二维码截图。两台电脑在同一局域网时，保持被控端二维码可见，就能从「附近的电脑」里选择它。
@@ -59,6 +75,21 @@ Windows 将控制端密钥保存在凭据管理器的 `baoclient/link-v2` 条目
 
 回复底部按可用数据展示耗时、生成速度、预估费用和 Token 数量。把鼠标放在耗时上，可以查看回复结束时间。
 
+## 搜索和外观
+
+用 <kbd>Ctrl</kbd> + <kbd>P</kbd>（macOS 用 <kbd>⌘</kbd> + <kbd>P</kbd>）搜索对话标题、已加载的消息、当前项目文件、操作和设置。选择一条消息可定位到对应对话。打开「技能」可按项目查看插件、MCP、技能和子智能体，所有条目均为只读。
+
+![搜索浮层按智能体、文件、操作和设置筛选结果。](docs/screenshots/search-zh.png)
+
+<details>
+<summary>查看外观设置</summary>
+
+在「设置 → 外观」中切换主题，调整界面大小、代码字号、对话宽度和缩略图位置。
+
+![外观页展示颜色主题、消息样式、回复滚动和对话缩略图选项。](docs/screenshots/appearance-zh.png)
+
+</details>
+
 ## 连接问题
 
 | 遇到的情况 | 处理方法 |
@@ -68,27 +99,11 @@ Windows 将控制端密钥保存在凭据管理器的 `baoclient/link-v2` 条目
 | 在家能连接，换个网络就连不上 | 检查被控端的中继设置。如果选择「仅直连」，控制端所在的网络必须能访问被控端地址。 |
 | 想撤销某台电脑的访问权限 | 在线时解除配对，或在被控端的「设置 → 手机」中移除该设备。离线移除本地记录后，被控端的授权仍然有效。 |
 
-在 Windows 上，关闭窗口会让 BaoClient 收入系统托盘并保持连接。右键点击托盘图标，选择「显示」恢复窗口，选择「退出」结束进程。在「设置 → 外观」中可以调整颜色主题、界面大小和代码字号。语言和通知各有独立的设置页。
-
-## 从 GitHub Actions 获取安装包
-
-打开 [Build BaoClient installers](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml)。维护者点击 **Run workflow** 后选择平台和架构。默认生成五组产物，覆盖六个目标。Windows、Linux 分别提供 x64 和 ARM64 版本，macOS 提供一个同时支持 Apple 芯片和 Intel 的 Universal 通用版。推送代码和提交 PR 都不会启动构建。
-
-在运行详情页的 **Artifacts** 中下载对应平台的产物，保存期为 14 天。每组产物包含 `SHA256SUMS.txt` 校验文件和两种包。
-
-| 平台 | 安装包 | 压缩包 |
-| --- | --- | --- |
-| Windows | Inno Setup EXE | 便携版 ZIP |
-| macOS | 带「应用程序」快捷方式的 DMG | 应用 ZIP |
-| Linux | DEB | tar.gz |
-
-Windows 和 Linux 安装包未签名。macOS 应用使用本地临时签名，未通过 Apple 公证。流水线从 `pubspec.yaml` 读取版本号，不创建 Tag，也不发布 Release。
+在 Windows 上，关闭窗口会让 BaoClient 收入系统托盘并保持连接。右键点击托盘图标，选择「显示」恢复窗口，选择「退出」结束进程。
 
 ## 更新
 
 **设置 → 更新** 会展示 [GitHub Releases](https://github.com/jozhn/baoclient/releases) 的更新说明。默认在启动时和每 6 小时检查一次，自动下载适合本机的安装包并校验 SHA-256。准备好更新时，打开下载目录，退出 BaoClient 后手动安装。选择 **仅手动检查** 可自行决定何时检查与下载，选择 **关闭** 可停用检查。
-
-发布正式版时，标签应与应用版本一致，格式为 `vX.Y.Z` 或 `X.Y.Z`。将更新内容写在 Release 正文中，上传 Actions 生成的各平台安装包并保留原文件名。如果 GitHub 未提供 SHA-256 摘要，可将各平台的校验文件合并成一份 `SHA256SUMS.txt` 一起上传。
 
 ## 从源码构建
 
@@ -112,6 +127,8 @@ flutter run -d windows
 在 macOS 或 Linux 上，把 `windows` 换成 `macos` 或 `linux`。构建发布版时运行 `flutter build windows --release --no-tree-shake-icons`，同样替换目标平台。
 
 [准备脚本](tool/prepare.dart)将 [BaoCode 的固定版本 8784ed65](https://github.com/baocode-dev/baocode/tree/8784ed654c97cc747cf82faa7c52162b200437c2) 检出到 `.build/bao/`，再应用[桌面适配补丁](tool/baocode.patch)。脚本优先读取本地 Git 历史，找不到时会从 GitHub 拉取。重新执行脚本会还原依赖目录，请将自己的修改保存在 Git 跟踪的源码或补丁里。
+
+维护者也可在 [GitHub Actions](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml) 中选择 **Run workflow** 手动构建。推送和提交 PR 都不会触发打包。
 
 ### 测试与截图
 

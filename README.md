@@ -6,11 +6,29 @@
 
 Start a coding task on your workstation, then open the same conversation on your laptop. You can answer an approval request, inspect the files the agent changed, and decide what to keep. The project, agent, and model configuration stay on the workstation.
 
-[Pair two computers](#pair-two-computers) · [Review changes](#review-changes) · [Build from source](#build-from-source) · [Get BaoCode](https://baocode.dev/download)
+**[Download the latest release](https://github.com/jozhn/baoclient/releases/latest)** · [Pair two computers](#pair-two-computers) · [Review changes](#review-changes) · [Build from source](#build-from-source) · [Get BaoCode](https://baocode.dev/download)
 
 ![BaoClient in Bao Light. The project sidebar, a conversation about elevation gain, and the remote TypeScript file appear side by side.](docs/screenshots/workspace-en.png)
 
 *BaoClient on Windows. The screenshots use the app’s own Flutter widgets with a sample project, conversations, and usage data.*
+
+## Download BaoClient
+
+Install BaoClient on the computer you want to work from. Run [BaoCode](https://baocode.dev/download) on the host. Choose your platform below or [browse the latest release](https://github.com/jozhn/baoclient/releases/latest).
+
+| Platform | Installer | Archive |
+| --- | --- | --- |
+| Windows x64 | [Setup EXE](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-x64-setup.exe) | [Portable ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-x64-portable.zip) |
+| Windows ARM64 | [Setup EXE](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-arm64-setup.exe) | [Portable ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-arm64-portable.zip) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-macos-universal.dmg) | [App ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-macos-universal.zip) |
+| Linux x64 | [DEB](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-amd64.deb) | [tar.gz](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-amd64.tar.gz) |
+| Linux ARM64 | [DEB](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-arm64.deb) | [tar.gz](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-arm64.tar.gz) |
+
+Most Intel and AMD PCs use **x64**. For portable Windows builds, extract the entire ZIP before running `BaoClient.exe`. On a Mac, open the DMG and drag BaoClient into Applications. Debian and Ubuntu users can install the DEB.
+
+**v0.1.0** · [Release notes](https://github.com/jozhn/baoclient/releases/tag/v0.1.0) · [SHA-256 checksums](https://github.com/jozhn/baoclient/releases/download/v0.1.0/SHA256SUMS.txt)
+
+Windows and Linux packages are unsigned. The macOS app has an ad hoc signature and has not been notarized by Apple. Your system may warn that it cannot verify the developer.
 
 ## Pair two computers
 
@@ -18,8 +36,6 @@ Start a coding task on your workstation, then open the same conversation on your
 | --- | --- |
 | **Host** · where the code runs | BaoCode with Link v2, an open project, and a working agent or model. Leave BaoCode running. |
 | **Client** · where you want to work | BaoClient for Windows, macOS, or Linux. You can use the host’s Claude Code installation without installing it again here. |
-
-If you have a Windows build, extract the entire folder and run `BaoClient.exe`. To build it yourself, follow the [build instructions](#build-from-source).
 
 1. **On the host**, open **Settings → Mobile**, enable **Allow Phones to Connect**, then select **Show QR Code → Copy Link**. BaoClient uses the same pairing flow as the phone app.
 2. **In BaoClient**, open **Pair a computer**. Paste the link and select **Connect**, or open a screenshot of the QR code. On the same network, you can also select the host under **Nearby computers** while its QR code is visible.
@@ -59,6 +75,21 @@ Click the ring in the lower-right corner to see how much context the conversatio
 
 The reply footer shows elapsed time, token speed, estimated cost, and token count when available. Hover over the duration for the completion time.
 
+## Search and appearance
+
+Press <kbd>Ctrl</kbd> + <kbd>P</kbd> (<kbd>⌘</kbd> + <kbd>P</kbd> on macOS) to search conversation titles, loaded messages, files in the current project, actions, and settings. Select a message to open its conversation. **Skills** lets you browse plugins, MCP servers, skills, and subagents by project in a read-only view.
+
+![The search palette shows recent conversations, file search, actions, and settings.](docs/screenshots/search-en.png)
+
+<details>
+<summary>See appearance settings</summary>
+
+Open **Settings → Appearance** to choose a theme, adjust interface and code font sizes, or change the chat width and minimap position.
+
+![Appearance settings for the color theme, message style, reply scrolling, and chat minimap.](docs/screenshots/appearance-en.png)
+
+</details>
+
 ## Connection tips
 
 | If you see this | Try this |
@@ -68,27 +99,11 @@ The reply footer shows elapsed time, token speed, estimated cost, and token coun
 | Pairing works at home but fails elsewhere | Check the host’s relay settings. Direct-only mode needs an address reachable from the client’s network. |
 | You want to revoke access | Unpair while connected, or remove the client from **Settings → Mobile** on the host. Removing an offline record locally leaves the host’s authorization in place. |
 
-On Windows, closing the window keeps BaoClient connected in the system tray. Select **Show** to reopen it or **Exit** to quit. Open **Settings → Appearance** to change the color theme, interface size, and code font size. Language and notifications have their own settings pages.
-
-## Download a build from GitHub Actions
-
-Open [Build BaoClient installers](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml). A maintainer can select **Run workflow** and choose a platform and architecture. The defaults produce five artifacts covering all six targets. Windows and Linux get separate x64 and ARM64 builds. macOS gets one Universal app for Apple silicon and Intel. Pushes and pull requests do not start builds.
-
-Download the matching artifact from the run summary within 14 days. Each contains `SHA256SUMS.txt` and two packages.
-
-| Platform | Installer | Archive |
-| --- | --- | --- |
-| Windows | Inno Setup EXE | Portable ZIP |
-| macOS | DMG with an Applications shortcut | App ZIP |
-| Linux | Debian package | tar.gz |
-
-Windows installers are unsigned. macOS apps are signed locally with an ad hoc identity and have no Apple notarization. Linux packages are unsigned. The workflow reads the version from `pubspec.yaml` and does not create a tag or publish a release.
+On Windows, closing the window keeps BaoClient connected in the system tray. Select **Show** to reopen it or **Exit** to quit.
 
 ## Updates
 
 **Settings → Updates** shows release notes from [GitHub Releases](https://github.com/jozhn/baoclient/releases). By default BaoClient checks at startup and every six hours, downloads the installer for your platform and verifies its SHA-256 checksum. Open the download folder, quit BaoClient and run the installer when ready. Choose **Check manually** to check and download on demand, or **Off** to disable checks.
-
-For maintainers, publish a stable release with a tag matching the app version (`vX.Y.Z` or `X.Y.Z`). Write the changes in the release description and attach the original installers from Actions. Keep their filenames intact. If GitHub provides no SHA-256 digest, attach a single `SHA256SUMS.txt` combining the checksums from all builds.
 
 ## Build from source
 
@@ -112,6 +127,8 @@ flutter run -d windows
 Replace `windows` with `macos` or `linux` for your platform. For a release build, run `flutter build windows --release --no-tree-shake-icons` with the same target substitution.
 
 The [preparation script](tool/prepare.dart) checks out [BaoCode at 8784ed65](https://github.com/baocode-dev/baocode/tree/8784ed654c97cc747cf82faa7c52162b200437c2) into `.build/bao/` and applies the [desktop integration patch](tool/baocode.patch). It uses local Git history when available and otherwise fetches the pinned revision from GitHub. Keep your own changes in the tracked source and patch files. Running the script again restores the dependency checkout.
+
+Maintainers can also select **Run workflow** in [GitHub Actions](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml). Pushes and pull requests do not trigger packaging.
 
 ### Tests and screenshots
 
