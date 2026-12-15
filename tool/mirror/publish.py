@@ -55,13 +55,14 @@ def stage(assets, directory):
 def prune(assets):
     # Never derive deletion targets from a response supplied by the public CDN.
     expected = STATIC.read_bytes()
+    request = Request(FEED, headers={'User-Agent': 'BaoClient-Mirror/1.0'})
     for attempt in range(12):
         try:
-            with urlopen(FEED, timeout=15) as response:
+            with urlopen(request, timeout=15) as response:
                 if response.read(len(expected) + 1) == expected:
                     break
-        except OSError:
-            pass
+        except OSError as error:
+            print(f'Feed check {attempt + 1} failed: {error}', flush=True)
         time.sleep(10)
     else:
         raise ValueError('Signed feed not live, retaining previous release')

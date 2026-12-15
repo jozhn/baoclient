@@ -19,6 +19,9 @@ class RetentionTest(unittest.TestCase):
 
     def test_prunes_only_superseded_release_files(self):
         publish.prune(self.assets)
+        request = self.live.call_args.args[0]
+        self.assertEqual(request.full_url, publish.FEED)
+        self.assertEqual(request.get_header('User-agent'), 'BaoClient-Mirror/1.0')
         self.r2.assert_called_once_with('/' + self.old, 'DELETE')
 
     def test_stale_public_feed_preserves_old_version(self):
