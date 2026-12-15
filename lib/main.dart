@@ -907,7 +907,15 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                 child: Row(
                   children: [
                     const SizedBox(width: 6),
-                    HeaderMenuBar(items: commands, compact: sidebarWidth < 232),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: HeaderMenuBar(
+                          items: commands,
+                          compact: sidebarWidth < 232,
+                        ),
+                      ),
+                    ),
                     const SizedBox(width: 3),
                     tool(
                       Codicons.layoutSidebarLeft,
