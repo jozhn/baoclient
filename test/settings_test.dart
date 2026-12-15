@@ -97,7 +97,6 @@ void main() {
     c.online = true;
     c.device = host;
     bool back = false;
-    String? theme;
     await tester.pumpWidget(
       MaterialApp(
         locale: const Locale('zh'),
@@ -108,9 +107,6 @@ void main() {
             c: c,
             pairing: () => const Text('pairing-body'),
             onBack: () => back = true,
-            onTheme: (name) async {
-              theme = name;
-            },
           ),
         ),
       ),
@@ -133,13 +129,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(LinkStore.read(file, key).discoverNearby, isFalse);
     await select('theme');
-    final segmented = tester.widget<SettingsSegmented<String>>(
-      find.byType(SettingsSegmented<String>),
-    );
-    final next = segmented.value == 'Bao Dark' ? 'Bao Light' : 'Bao Dark';
-    await tester.tap(find.text(next));
-    await tester.pumpAndSettle();
-    expect(theme, next);
+    expect(find.text('颜色主题'), findsOneWidget);
+    expect(find.text('对话宽度'), findsOneWidget);
+    expect(find.text('对话缩略图'), findsOneWidget);
     await tester.binding.setSurfaceSize(const Size(520, 450));
     await tester.pumpAndSettle();
     await select('size');

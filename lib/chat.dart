@@ -273,7 +273,7 @@ class _ChatState extends State<Chat> {
     final queue = u?.queued ?? [];
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1040),
+        constraints: BoxConstraints(maxWidth: ChatWidth.current.value),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
           child: Column(
@@ -288,7 +288,8 @@ class _ChatState extends State<Chat> {
                           collapseSummaries: true,
                           preferDuration: true,
                           feed: feed,
-                          maxContentWidth: 1040,
+                          maxContentWidth: ChatWidth.current.value,
+                          minimap: ChatMinimap.enabled.value,
                           onEditMessage: (i) => switchEdit(EditDraft(c, i)),
                           messageEditor: (i) {
                             final draft = editing;

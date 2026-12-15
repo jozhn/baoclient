@@ -14,7 +14,12 @@ enum _Section {
     Codicons.shield,
     '指纹 加密 屏幕 自动重连 fingerprint encryption',
   ),
-  theme('主题', 'Theme', Codicons.colorMode, '外观 深色 浅色 light dark'),
+  theme(
+    '外观',
+    'Appearance',
+    Codicons.symbolColor,
+    '主题 深色 浅色 颜色 缩略图 字体 对话宽度 加载 动画 模糊 时间 light dark theme minimap font blur loader width',
+  ),
   language('语言', 'Language', Codicons.globe, '系统 中文 英语 english'),
   size('字号', 'Text size', Codicons.textSize, '字体 代码 缩放 font code zoom'),
   notices('通知', 'Notifications', Codicons.bell, '提醒 任务 隐私 助手 群聊 alerts'),
@@ -43,13 +48,11 @@ class SettingsView extends StatefulWidget {
     required this.c,
     required this.pairing,
     required this.onBack,
-    required this.onTheme,
   });
   final Controller c;
   final String? initialSection;
   final Widget Function() pairing;
   final VoidCallback onBack;
-  final Future<void> Function(String) onTheme;
 
   @override
   State<SettingsView> createState() => _SettingsViewState();
@@ -451,33 +454,10 @@ class _SettingsViewState extends State<SettingsView> {
     ],
   );
 
-  Widget appearance() => SettingsPage(
-    title: title(_Section.theme),
-    children: [
-      SettingsCard(
-        children: [
-          SettingsRow(
-            label: tr('颜色主题', 'Color theme'),
-            description: tr(
-              '使用 BaoCode 桌面端的浅色或深色主题。',
-              'Use the light or dark theme from BaoCode.',
-            ),
-            trailing: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: SettingsSegmented<String>(
-                value: prefs.theme ?? 'system',
-                options: [
-                  (value: 'system', label: tr('跟随系统', 'System')),
-                  (value: 'Bao Light', label: 'Bao Light'),
-                  (value: 'Bao Dark', label: 'Bao Dark'),
-                ],
-                onChanged: (name) => guard(() => widget.onTheme(name)),
-              ),
-            ),
-          ),
-        ],
-      ),
-    ],
+  Widget appearance() => AppearanceSettingsPage(
+    themes: WorkbenchThemeService.instance,
+    changes: WorkbenchThemeService.instance,
+    settings: prefs.appearance,
   );
 
   Widget language() {
@@ -517,7 +497,29 @@ class _SettingsViewState extends State<SettingsView> {
     );
   }
 
-  Widget sizes() {
+  Widget sizes() => ListenableBuilder(
+    listenable: Listenable.merge([CodeFont.uiScale, CodeFont.size]),
+    builder: (_, _) => sizeControls(),
+  );
+
+  Future<void> resize({int? scale, double? points}) async {
+    if (scale != null) {
+      CodeFont.uiScale.value = scale;
+      await prefs.appearance.update(
+        CodeFont.uiScaleSettingKey,
+        CodeFont.uiScaleSetting(scale),
+      );
+    }
+    if (points != null) {
+      CodeFont.size.value = points;
+      await prefs.appearance.update(
+        CodeFont.sizeSettingKey,
+        CodeFont.sizeSetting(points),
+      );
+    }
+  }
+
+  Widget sizeControls() {
     final font = tr('界面字号', 'Interface size');
     final code = tr('代码字号', 'Code size');
     return SettingsPage(
@@ -534,13 +536,13 @@ class _SettingsViewState extends State<SettingsView> {
               trailing: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: SettingsSlider(
-                  step: ((prefs.fontScale - .85) * 20).round(),
-                  count: 10,
-                  label: '${(prefs.fontScale * 100).round()}%',
+                  step: CodeFont.uiScale.value - CodeFont.minUiScale,
+                  count: CodeFont.maxUiScale - CodeFont.minUiScale + 1,
+                  label: '${CodeFont.uiScale.value}%',
                   semanticLabel: font,
                   tapOnly: true,
                   onChanged: (i) =>
-                      save(() => prefs.fontScale = (85 + i * 5) / 100),
+                      guard(() => resize(scale: CodeFont.minUiScale + i)),
                 ),
               ),
             ),
@@ -553,12 +555,13 @@ class _SettingsViewState extends State<SettingsView> {
               trailing: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: SettingsSlider(
-                  step: prefs.codeSize.toInt() - 10,
-                  count: 11,
-                  label: '${prefs.codeSize.toInt()} px',
+                  step: CodeFont.size.value.toInt() - 10,
+                  count: CodeFont.sizeSteps.length,
+                  label: '${CodeFont.size.value.toInt()} px',
                   semanticLabel: code,
                   tapOnly: true,
-                  onChanged: (i) => save(() => prefs.codeSize = 10.0 + i),
+                  onChanged: (i) =>
+                      guard(() => resize(points: CodeFont.sizeSteps[i])),
                 ),
               ),
             ),
@@ -571,17 +574,18 @@ class _SettingsViewState extends State<SettingsView> {
                 ),
                 Text(
                   'const app = "BaoClient";',
-                  style: SettingsText.path.copyWith(fontSize: prefs.codeSize),
+                  style: SettingsText.path.copyWith(
+                    fontSize: CodeFont.size.value,
+                  ),
                   textScaler: TextScaler.noScaling,
                 ),
               ],
               trailing: IdeButton(
                 secondary: true,
                 label: tr('重置', 'Reset'),
-                onPressed: () => save(() {
-                  prefs.fontScale = 1;
-                  prefs.codeSize = 13;
-                }),
+                onPressed: () => guard(
+                  () => resize(scale: 100, points: CodeFont.defaultSize),
+                ),
               ),
             ),
           ],

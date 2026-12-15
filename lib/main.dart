@@ -91,6 +91,13 @@ import 'package:baocode/workspace/workspace_page_header.dart';
 import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
 import 'package:path/path.dart' as paths;
 
+import 'appearance.dart';
+
+import 'package:baocode/settings/pages/appearance_page.dart';
+import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/chat/widgets/chat_minimap.dart';
+import 'package:baocode/sidebar/sidebar_times.dart';
+
 import 'client.dart';
 import 'screen.dart';
 import 'updates.dart';
@@ -116,11 +123,7 @@ Future<void> main() async {
     if (Platform.isWindows) WindowControls.handleWindowEvents();
     final themes = WorkbenchThemeService.instance;
     final store = await LinkStore.load(await getApplicationSupportDirectory());
-    themes.restore(
-      setting: store.theme,
-      autoDetectColorScheme: store.theme == null,
-    );
-    await themes.initialize();
+    await loadAppearance(store);
     if (Platform.isWindows) {
       await syncFrameTheme();
       themes.addListener(syncFrameTheme);
@@ -175,10 +178,11 @@ class BaoApp extends StatelessWidget {
   final bool discover;
   @override
   Widget build(BuildContext context) => WorkbenchThemeScope(
+    restyle: appearanceChanges,
     builder: (context) {
       final original = buildAppTheme();
       final theme = original.copyWith(
-        canvasColor: AppColors.background,
+        canvasColor: AppColors.windowCanvas,
         textTheme: original.textTheme.apply(
           fontFamily: Platform.isWindows ? 'Segoe UI' : null,
           fontFamilyFallback: Platform.isWindows
@@ -211,10 +215,9 @@ class BaoApp extends StatelessWidget {
           title: 'BaoClient',
           debugShowCheckedModeBanner: false,
           theme: theme,
+          themeAnimationDuration: Duration.zero,
           scrollBehavior: const BaoScrollBehavior(),
-          builder: (ctx, child) => MediaQuery(
-            data: MediaQuery.of(ctx)
-                .copyWith(textScaler: TextScaler.linear(c.store.fontScale)),
+          builder: (ctx, child) => AppearanceWindow(
             child: Stack(
               children: [
                 Positioned.fill(child: child!),
@@ -240,24 +243,7 @@ class BaoApp extends StatelessWidget {
           locale: c.store.language == 'system'
               ? null
               : Locale(c.store.language),
-          home: IslandStyle(
-            on: true,
-            child: Workbench(
-              c,
-              discover: discover,
-              onTheme: (name) async {
-                final themes = WorkbenchThemeService.instance;
-                if (name == 'system') {
-                  themes.restore(autoDetectColorScheme: true);
-                  await themes.initialize();
-                } else {
-                  await themes.setColorTheme(name);
-                }
-                c.store.theme = name == 'system' ? null : name;
-                c.store.savePreferences();
-              },
-            ),
-          ),
+          home: IslandStyle(on: true, child: Workbench(c, discover: discover)),
         ),
       );
     },
@@ -282,15 +268,9 @@ String scan(Uint8List bytes) {
 }
 
 class Workbench extends StatefulWidget {
-  const Workbench(
-    this.c, {
-    super.key,
-    required this.discover,
-    required this.onTheme,
-  });
+  const Workbench(this.c, {super.key, required this.discover});
   final Controller c;
   final bool discover;
-  final Future<void> Function(String) onTheme;
   @override
   State<Workbench> createState() => _WorkbenchState();
 }
@@ -302,6 +282,33 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       WidgetsBinding.instance.platformDispatcher.platformBrightness,
     );
   }
+
+  DateTime? _chordStart;
+  bool themeKeys(KeyEvent event) {
+    if (event is! KeyDownEvent || ModalRoute.isCurrentOf(context) != true) {
+      return false;
+    }
+    final keys = HardwareKeyboard.instance;
+    final primary = Platform.isMacOS
+        ? keys.isMetaPressed
+        : keys.isControlPressed;
+    if (!primary || keys.isAltPressed || keys.isShiftPressed) return false;
+    if (event.logicalKey == LogicalKeyboardKey.keyK) {
+      _chordStart = DateTime.now();
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyT &&
+        _chordStart != null &&
+        DateTime.now().difference(_chordStart!) < const Duration(seconds: 3)) {
+      _chordStart = null;
+      chooseColorTheme();
+      return true;
+    }
+    _chordStart = null;
+    return false;
+  }
+
+  void chooseColorTheme() => guard(() => pickTheme(context, toast));
 
   Controller get c => widget.c;
   final invite = TextEditingController();
@@ -354,6 +361,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(themeKeys);
     life = AppLifecycleListener(onResume: c.resume);
     WidgetsBinding.instance.addObserver(this);
     c.addListener(changed);
@@ -453,7 +461,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   bool wasOnline = false;
   void preferencesChanged() {
     clientLanguage = c.store.language;
-    CodeFont.size.value = c.store.codeSize;
     if (!widget.discover) return;
     if (c.store.discoverNearby) {
       if (browser != null) return;
@@ -512,6 +519,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     c.removeListener(changed);
     c.updates.removeListener(updateChanged);
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(themeKeys);
     life.dispose();
     invite.dispose();
     c.store.preferences.removeListener(preferencesChanged);
@@ -650,11 +658,13 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         ),
         command(ui('远程屏幕'), c.online ? screen : null),
         const HeaderMenuItem.rule(),
+        command(ui('颜色主题'), chooseColorTheme),
         for (final mode in ['Bao Light', 'Bao Dark'])
           command(
             mode,
-            () => guard(() => widget.onTheme(mode)),
-            checked: themeColors.dark == (mode == 'Bao Dark'),
+            () =>
+                guard(() => WorkbenchThemeService.instance.setColorTheme(mode)),
+            checked: WorkbenchThemeService.instance.colorThemeId == mode,
           ),
       ],
       HeaderMenu.help => [
@@ -957,7 +967,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                     settingsTarget = null;
                     devices = false;
                   }),
-                  onTheme: widget.onTheme,
                 ),
               ),
             ],
@@ -975,7 +984,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           c.state?.bots.where((b) => b.id == c.bot).firstOrNull?.name ??
           c.summary?.title;
       final u = c.update;
-      final dark = Theme.of(context).brightness == Brightness.dark;
       final rail = Material(
         color: AppColors.sidebarSurface,
         child: SizedBox(
@@ -1078,20 +1086,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
-                    menu(
-                      {'light': 'Bao Light', 'dark': 'Bao Dark'},
-                      (v) => widget.onTheme(
-                        v == 'dark' ? 'Bao Dark' : 'Bao Light',
-                      ),
-                      checked: dark ? 'dark' : 'light',
-                      trigger: Tooltip(
-                        message: ui('颜色主题'),
-                        child: SizedBox.square(
-                          dimension: 24,
-                          child: Icon(Codicons.colorMode, size: 16),
-                        ),
-                      ),
-                    ),
+                    tool(Codicons.colorMode, ui('颜色主题'), chooseColorTheme),
                     tool(Codicons.settingsGear, ui('管理已配对的电脑'), manageDevices),
                   ],
                 ),
@@ -1720,7 +1715,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
               SizedBox(
                 width: 28,
                 child: s.status == LinkSessionStatus.running
-                    ? const Center(child: PixelLoader.subagent(size: 12))
+                    ? const Center(child: PixelLoader.agent(size: 12))
                     : s.status == LinkSessionStatus.needsInput
                     ? Icon(Codicons.bell, size: 13, color: AppColors.accent)
                     : s.pinned
@@ -1749,7 +1744,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
               ),
               if (hover || popup.isOpen)
                 more(popup)
-              else
+              else if (SidebarTimes.shown.value)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 7),
                   child: Text(

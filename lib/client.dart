@@ -7,6 +7,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_link/bao_link_io.dart';
+import 'package:baocode/theme/workbench_theme.dart' show ColorThemeStorage;
+import 'package:baocode/settings/user_settings.dart' show UserSettings;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -31,8 +33,38 @@ String describe(Object error) => switch (error) {
   _ => error.toString(),
 };
 
-class LinkStore {
+class LinkStore implements ColorThemeStorage {
   LinkStore(this.file, this.key);
+  late final appearance = UserSettings('${file.parent.path}/appearance.json');
+  @override
+  String? get colorThemeSetting => theme;
+  @override
+  String? get colorThemeData => null;
+  @override
+  bool get autoDetectColorScheme => theme == null;
+  @override
+  String? preferredLightColorTheme;
+  @override
+  String? preferredDarkColorTheme;
+
+  @override
+  Future<void> storeColorTheme({
+    required String setting,
+    String? data,
+    bool autoDetectColorScheme = false,
+    String? preferredLightColorTheme,
+    String? preferredDarkColorTheme,
+    bool cacheOnly = false,
+  }) async {
+    if (cacheOnly) return;
+    theme = autoDetectColorScheme ? null : setting;
+    this.preferredLightColorTheme =
+        preferredLightColorTheme ?? this.preferredLightColorTheme;
+    this.preferredDarkColorTheme =
+        preferredDarkColorTheme ?? this.preferredDarkColorTheme;
+    save();
+  }
+
   final File file;
   final LinkIdentity key;
   final hosts = <String, DeviceInfo>{};
@@ -117,8 +149,12 @@ class LinkStore {
     if (file.existsSync()) {
       final json = map(jsonDecode(file.readAsStringSync()));
       store._restorePreferences(map(json['preferences']));
-      if (json['theme'] == 'Bao Light' || json['theme'] == 'Bao Dark') {
-        store.theme = json['theme'];
+      if (json['theme'] case final String id) store.theme = id;
+      if (json['lightTheme'] case final String id) {
+        store.preferredLightColorTheme = id;
+      }
+      if (json['darkTheme'] case final String id) {
+        store.preferredDarkColorTheme = id;
       }
       for (final e in map(json['hosts']).entries) {
         if (keyOfDeviceId(e.key) != null) {
@@ -141,6 +177,8 @@ class LinkStore {
       jsonEncode({
         'last': last,
         'theme': ?theme,
+        'lightTheme': ?preferredLightColorTheme,
+        'darkTheme': ?preferredDarkColorTheme,
         'preferences': {
           'language': language,
           'fontScale': fontScale,

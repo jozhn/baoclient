@@ -15,6 +15,7 @@ import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/search/search_palette.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/ide/ide_find_widget.dart';
+import 'package:baocode/ide/ide_quick_input.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
@@ -574,6 +575,35 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Codicons.settingsGear).last);
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('settings-theme')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('对话宽度'), findsOneWidget);
+    await shot('appearance');
+    final appearanceScroll = Scrollable.of(tester.element(find.text('对话宽度')))
+        .position;
+    for (var i = 0; i < 4; i++) {
+      appearanceScroll.jumpTo(appearanceScroll.maxScrollExtent);
+      await tester.pump();
+    }
+    expect(find.text('终端字号'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    await shot('appearance-fonts');
+    appearanceScroll.jumpTo(0);
+    await tester.pump();
+    final modifier = Platform.isMacOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await tester.sendKeyDownEvent(modifier);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+    await tester.sendKeyUpEvent(modifier);
+    await tester.pump();
+    expect(find.byType(IdeQuickInput), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byType(IdeQuickInput), findsNothing);
     await tester.tap(find.byKey(const ValueKey('settings-updates')));
     await tester.pumpAndSettle();
     expect(find.text('检查更新'), findsOneWidget);

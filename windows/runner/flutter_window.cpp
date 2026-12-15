@@ -2,6 +2,10 @@
 
 #include <optional>
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <cstring>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <wincred.h>
@@ -12,6 +16,195 @@
 #include "resource.h"
 
 namespace {
+// Acrylic, on the Windows 11 builds that have no backdrop attribute yet:
+// the undocumented composition policy. The tint is the app's own dark, in
+// the policy's AABBGGRR. Not [blurred], none.
+void AskForAccentAcrylic(HWND window, bool blurred) {
+  using SetWindowCompositionAttributePtr =
+      BOOL(WINAPI*)(HWND, void*);
+  struct AccentPolicy {
+    int state;
+    DWORD flags;
+    DWORD color;
+    DWORD animation;
+  };
+  struct CompositionAttribute {
+    int attribute;
+    void* data;
+    SIZE_T size;
+  };
+  const HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+  if (user32 == nullptr) {
+    return;
+  }
+  const auto set_attribute = reinterpret_cast<SetWindowCompositionAttributePtr>(
+      ::GetProcAddress(user32, "SetWindowCompositionAttribute"));
+  if (set_attribute == nullptr) {
+    return;
+  }
+  // ACCENT_ENABLE_ACRYLICBLURBEHIND, and the flag that tints it; or
+  // ACCENT_DISABLED.
+  AccentPolicy policy = blurred ? AccentPolicy{4, 2, 0xCC181818, 0}
+                                : AccentPolicy{0, 0, 0, 0};
+  CompositionAttribute data = {19, &policy, sizeof(policy)};
+  set_attribute(window, &data);
+}
+
+void ApplyWindowBlur(HWND window, bool enabled) {
+  const MARGINS margins = enabled ? MARGINS{-1, -1, -1, -1} : MARGINS{};
+  DwmExtendFrameIntoClientArea(window, &margins);
+  // DWMWA_SYSTEMBACKDROP_TYPE, available starting with Windows 11 22H2.
+  const int backdrop = enabled ? 3 : 1;
+  if (FAILED(DwmSetWindowAttribute(window, 38, &backdrop, sizeof(backdrop)))) {
+    AskForAccentAcrylic(window, enabled);
+  }
+}
+
+// BaoCode clipboard_images.cpp, PNG output for Copy reply as image.
+using Microsoft::WRL::ComPtr;
+constexpr LONGLONG kMaxImageBytes = 64 * 1024 * 1024;
+
+ComPtr<IWICImagingFactory> ImagingFactory() {
+  ComPtr<IWICImagingFactory> factory;
+  ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                     IID_PPV_ARGS(&factory));
+  return factory;
+}
+
+ComPtr<IWICBitmapFrameDecode> FrameFromBytes(
+    IWICImagingFactory* factory, const std::vector<uint8_t>& bytes) {
+  ComPtr<IWICStream> stream;
+  if (factory == nullptr || bytes.empty() ||
+      bytes.size() > static_cast<size_t>(kMaxImageBytes) ||
+      FAILED(factory->CreateStream(&stream))) {
+    return nullptr;
+  }
+  // The decoder reads under it, which is why the bytes are not const.
+  auto* data = const_cast<BYTE*>(bytes.data());
+  if (FAILED(stream->InitializeFromMemory(data,
+                                          static_cast<DWORD>(bytes.size())))) {
+    return nullptr;
+  }
+  ComPtr<IWICBitmapDecoder> decoder;
+  if (FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr,
+                                              WICDecodeMetadataCacheOnDemand,
+                                              &decoder))) {
+    return nullptr;
+  }
+  ComPtr<IWICBitmapFrameDecode> frame;
+  if (FAILED(decoder->GetFrame(0, &frame))) {
+    return nullptr;
+  }
+  return frame;
+}
+
+
+// |source| as a device-independent bitmap with alpha, what CF_DIBV5 holds:
+// a BITMAPV5HEADER, then 32-bit BGRA rows, the bottom one first, as readers
+// of the clipboard expect. Empty when it cannot be converted.
+std::vector<uint8_t> DibV5From(IWICImagingFactory* factory,
+                               IWICBitmapSource* source) {
+  if (factory == nullptr) {
+    return {};
+  }
+  ComPtr<IWICFormatConverter> converted;
+  if (FAILED(factory->CreateFormatConverter(&converted)) ||
+      FAILED(converted->Initialize(source, GUID_WICPixelFormat32bppBGRA,
+                                    WICBitmapDitherTypeNone, nullptr, 0.0,
+                                    WICBitmapPaletteTypeCustom))) {
+    return {};
+  }
+  UINT width = 0;
+  UINT height = 0;
+  if (FAILED(converted->GetSize(&width, &height)) || width == 0 ||
+      height == 0) {
+    return {};
+  }
+  const UINT stride = width * 4;
+  const ULONGLONG size = static_cast<ULONGLONG>(stride) * height;
+  if (size > static_cast<ULONGLONG>(kMaxImageBytes)) {
+    return {};
+  }
+  // Read top row first, as WIC gives them, then laid in bottom up.
+  std::vector<uint8_t> rows(static_cast<size_t>(size));
+  if (FAILED(converted->CopyPixels(nullptr, stride,
+                                   static_cast<UINT>(size), rows.data()))) {
+    return {};
+  }
+
+  std::vector<uint8_t> dib(sizeof(BITMAPV5HEADER) + rows.size());
+  BITMAPV5HEADER header = {};
+  header.bV5Size = sizeof(BITMAPV5HEADER);
+  header.bV5Width = static_cast<LONG>(width);
+  header.bV5Height = static_cast<LONG>(height);
+  header.bV5Planes = 1;
+  header.bV5BitCount = 32;
+  header.bV5Compression = BI_BITFIELDS;
+  header.bV5SizeImage = static_cast<DWORD>(size);
+  header.bV5RedMask = 0x00FF0000;
+  header.bV5GreenMask = 0x0000FF00;
+  header.bV5BlueMask = 0x000000FF;
+  header.bV5AlphaMask = 0xFF000000;
+  header.bV5CSType = LCS_sRGB;
+  header.bV5Intent = LCS_GM_IMAGES;
+  std::memcpy(dib.data(), &header, sizeof(header));
+  uint8_t* pixels = dib.data() + sizeof(header);
+  for (UINT row = 0; row < height; row++) {
+    std::memcpy(pixels + static_cast<size_t>(height - 1 - row) * stride,
+                rows.data() + static_cast<size_t>(row) * stride, stride);
+  }
+  return dib;
+}
+
+// |bytes| in movable global memory, for SetClipboardData; null when there is
+// no memory for them.
+HGLOBAL GlobalFrom(const std::vector<uint8_t>& bytes) {
+  HGLOBAL global = ::GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+  if (global == nullptr) {
+    return nullptr;
+  }
+  void* data = ::GlobalLock(global);
+  if (data == nullptr) {
+    ::GlobalFree(global);
+    return nullptr;
+  }
+  std::memcpy(data, bytes.data(), bytes.size());
+  ::GlobalUnlock(global);
+  return global;
+}
+
+// Puts |bytes| on the open clipboard as |format|; whether it took them (it
+// owns them then).
+bool SetClipboardBytes(UINT format, const std::vector<uint8_t>& bytes) {
+  HGLOBAL global = GlobalFrom(bytes);
+  if (global == nullptr) {
+    return false;
+  }
+  if (::SetClipboardData(format, global) == nullptr) {
+    ::GlobalFree(global);
+    return false;
+  }
+  return true;
+}
+
+bool CopyReplyPng(HWND owner, const std::vector<uint8_t>& bytes) {
+  ComPtr<IWICImagingFactory> factory = ImagingFactory();
+  ComPtr<IWICBitmapFrameDecode> frame = FrameFromBytes(factory.Get(), bytes);
+  if (frame == nullptr) {
+    return false;
+  }
+  const std::vector<uint8_t> dib = DibV5From(factory.Get(), frame.Get());
+  if (dib.empty()) {
+    return false;
+  }
+
+  if (!::OpenClipboard(owner)) return false;
+  const bool written = ::EmptyClipboard() && SetClipboardBytes(CF_DIBV5, dib);
+  if (written) SetClipboardBytes(::RegisterClipboardFormatW(L"PNG"), bytes);
+  ::CloseClipboard();
+  return written;
+}
+
 constexpr UINT kTrayMessage = WM_APP + 41;
 constexpr UINT kTrayId = 1;
 constexpr UINT_PTR kTrayCheck = 0xBA01;
@@ -131,6 +324,23 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), "baocode/window",
       &flutter::StandardMethodCodec::GetInstance());
   buttons.SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "setWindowBlur" && call.arguments()) {
+      const auto* enabled = std::get_if<bool>(call.arguments());
+      if (enabled) ApplyWindowBlur(GetHandle(), *enabled);
+      result->Success();
+      return;
+    }
+    if (call.method_name() == "writePasteboardImage" && call.arguments()) {
+      const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+      const auto* bytes = args && args->count(Value("bytes"))
+          ? std::get_if<std::vector<uint8_t>>(&args->at(Value("bytes")))
+          : nullptr;
+      result->Success(Value(bytes && args->count(Value("type")) &&
+          std::get_if<std::string>(&args->at(Value("type"))) &&
+          std::get<std::string>(args->at(Value("type"))) == "image/png" &&
+          CopyReplyPng(GetHandle(), *bytes)));
+      return;
+    }
     if (call.method_name() == "open" && call.arguments()) {
       // Settings opens the project website or an existing download folder.
       // Never execute the installer or accept a command line here.

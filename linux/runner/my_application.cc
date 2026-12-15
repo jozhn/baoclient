@@ -1,15 +1,101 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <fontconfig/fontconfig.h>
+#include <initializer_list>
+#include <cstring>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
 
+// codeFontFiles: for each family named, the files of its regular, bold,
+// italic and bold italic faces as Fontconfig matches them, for the app to
+// load itself (see linux_code_fonts.dart), and whether it is installed at
+// all. FcFontMatch answers with a substitute too, so only a face of the
+// family itself counts (for `monospace`, any monospaced one). A face in a
+// collection but its first is installed without a file: Flutter's loader
+// reads only the first.
+static FlValue* code_font_files(FlValue* args) {
+  FlValue* result = fl_value_new_map();
+  if (fl_value_get_type(args) != FL_VALUE_TYPE_LIST) return result;
+  for (size_t i = 0; i < fl_value_get_length(args); ++i) {
+    FlValue* value = fl_value_get_list_value(args, i);
+    if (fl_value_get_type(value) != FL_VALUE_TYPE_STRING) continue;
+    const auto* family = reinterpret_cast<const FcChar8*>(fl_value_get_string(value));
+    // Taken by the entry below: g_steal_pointer gives a gpointer in C++
+    // with the GLib the release builds use.
+    FlValue* files = fl_value_new_list();
+    bool installed = false;
+    for (int weight : {FC_WEIGHT_REGULAR, FC_WEIGHT_BOLD}) {
+      for (int slant : {FC_SLANT_ROMAN, FC_SLANT_ITALIC}) {
+        FcPattern* query = FcPatternCreate();
+        FcPatternAddString(query, FC_FAMILY, family);
+        FcPatternAddInteger(query, FC_WEIGHT, weight);
+        FcPatternAddInteger(query, FC_SLANT, slant);
+        FcConfigSubstitute(nullptr, query, FcMatchPattern);
+        FcDefaultSubstitute(query);
+        FcResult status;
+        FcPattern* match = FcFontMatch(nullptr, query, &status);
+        FcPatternDestroy(query);
+        if (match == nullptr) continue;
+        FcChar8* name;
+        bool exact = false;
+        for (int j = 0; FcPatternGetString(match, FC_FAMILY, j, &name) == FcResultMatch; ++j) {
+          if (FcStrCmpIgnoreCase(family, name) == 0) exact = true;
+        }
+        int spacing = 0;
+        if (FcStrCmpIgnoreCase(family, reinterpret_cast<const FcChar8*>("monospace")) == 0) {
+          exact = FcPatternGetInteger(match, FC_SPACING, 0, &spacing) == FcResultMatch &&
+                  spacing == FC_MONO;
+        }
+        installed = installed || exact;
+        FcChar8* path;
+        int index;
+        if (exact && FcPatternGetInteger(match, FC_INDEX, 0, &index) == FcResultMatch &&
+            index == 0 && FcPatternGetString(match, FC_FILE, 0, &path) == FcResultMatch) {
+          fl_value_append_take(files, fl_value_new_string(reinterpret_cast<const char*>(path)));
+        }
+        FcPatternDestroy(match);
+      }
+    }
+    FlValue* entry = fl_value_new_map();
+    fl_value_set_string_take(entry, "files", files);
+    fl_value_set_string_take(entry, "installed", fl_value_new_bool(installed));
+    fl_value_set_string_take(result, fl_value_get_string(value), entry);
+  }
+  return result;
+}
+
+static void window_call(FlMethodChannel*, FlMethodCall* call, gpointer) {
+  if (strcmp(fl_method_call_get_name(call), "writePasteboardImage") == 0) {
+    FlValue* args = fl_method_call_get_args(call);
+    FlValue* bytes = fl_value_get_type(args) == FL_VALUE_TYPE_MAP
+                         ? fl_value_lookup_string(args, "bytes") : nullptr;
+    g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
+    const bool loaded = bytes && fl_value_get_type(bytes) == FL_VALUE_TYPE_UINT8_LIST &&
+        gdk_pixbuf_loader_write(loader, fl_value_get_uint8_list(bytes),
+                                fl_value_get_length(bytes), nullptr);
+    const bool done = gdk_pixbuf_loader_close(loader, nullptr);
+    GdkPixbuf* image = loaded && done ? gdk_pixbuf_loader_get_pixbuf(loader) : nullptr;
+    if (image) gtk_clipboard_set_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), image);
+    g_autoptr(FlValue) answer = fl_value_new_bool(image != nullptr);
+    fl_method_call_respond_success(call, answer, nullptr);
+    return;
+  }
+  if (strcmp(fl_method_call_get_name(call), "codeFontFiles") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  g_autoptr(FlValue) result = code_font_files(fl_method_call_get_args(call));
+  fl_method_call_respond_success(call, result, nullptr);
+}
+
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  FlMethodChannel* window_channel;
   GtkStatusIcon* tray;
   GtkWidget* menu;
 };
@@ -116,6 +202,13 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_clear_object(&self->window_channel);
+  self->window_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)), "baocode/window",
+      FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(self->window_channel, window_call,
+                                            nullptr, nullptr);
   setup_tray(self, window, project);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
@@ -163,6 +256,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_object(&self->window_channel);
   g_clear_object(&self->tray);
   g_clear_object(&self->menu);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);

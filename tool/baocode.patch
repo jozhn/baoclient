@@ -880,3 +880,37 @@ index d34c138..1eacf2c 100644
    AgentThread._({
      required this.project,
      required this._kernel,
+diff --git a/lib/ide/ide_code_editor.dart b/lib/ide/ide_code_editor.dart
+index 2665674..50f4e6b 100644
+--- a/lib/ide/ide_code_editor.dart
++++ b/lib/ide/ide_code_editor.dart
+@@ -25,6 +25,7 @@ import '../theme/app_theme.dart';
+ import '../theme/workbench_theme.dart' hide ColorScheme;
+ import 'builtin_formatting.dart';
+ import 'editor_word_wrap.dart';
++import 'editor_minimap_setting.dart';
+ import 'ide_agent_edits.dart';
+ import 'ide_code_find.dart';
+ import 'ide_find_widget.dart';
+@@ -783,7 +784,7 @@ class IdeCodeEditorState extends State<IdeCodeEditor> {
+                 : colors.get(id),
+           ),
+           styledLines: _highlight?.styledLines,
+-          showMinimap: false,
++          showMinimap: !widget.bare && EditorMinimap.on.value,
+           decorations: [
+             ...widget.decorations,
+             ...?parts?.decorations,
+diff --git a/lib/icons/brand_logos.dart b/lib/icons/brand_logos.dart
+index 18e10bb..c892b83 100644
+--- a/lib/icons/brand_logos.dart
++++ b/lib/icons/brand_logos.dart
+@@ -83,7 +83,7 @@ class BrandLogo extends StatelessWidget {
+ class BaoCodeLogo extends StatelessWidget {
+   const BaoCodeLogo({super.key, this.size = 16, this.color});
+
+-  static const asset = 'assets/branding/logo.svg';
++  static const asset = 'packages/baocode/assets/branding/logo.svg';
+
+   final double size;
+   final Color? color;

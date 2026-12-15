@@ -95,8 +95,9 @@ extension _Palette on _WorkbenchState {
       PaletteAction(
         id: 'theme',
         label: labels.cmdColorTheme,
-        icon: Codicons.colorMode,
-        run: () => openSettings(_Section.theme),
+        icon: Codicons.symbolColor,
+        keybinding: Platform.isMacOS ? '⌘K ⌘T' : 'Ctrl+K Ctrl+T',
+        run: chooseColorTheme,
       ),
       PaletteAction(
         id: 'screen',
