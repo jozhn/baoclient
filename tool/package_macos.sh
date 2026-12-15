@@ -16,7 +16,7 @@ stage=$(mktemp -d "$PWD/build/dmg.XXXXXXXX")
 app="$stage/BaoClient.app"
 ditto "$bundle" "$app"
 test -x "$app/Contents/MacOS/BaoClient"
-lipo -verify_arch "$cpu" "$app/Contents/MacOS/BaoClient"
+lipo "$app/Contents/MacOS/BaoClient" -verify_arch "$cpu"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
 # The runner signs for local use only. Preserve the release sandbox entitlements.
 if ! codesign --verify --deep --strict "$app" 2>/dev/null; then
