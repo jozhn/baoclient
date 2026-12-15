@@ -10,7 +10,7 @@ Start a coding task on your workstation, then open the same conversation on your
 
 ![BaoClient in Bao Light. The project sidebar, a conversation about elevation gain, and the remote TypeScript file appear side by side.](docs/screenshots/workspace-en.png)
 
-*BaoClient 0.3.2 on Windows. The screenshots use the app’s own Flutter widgets with a sample project, conversations, and usage data.*
+*BaoClient on Windows. The screenshots use the app’s own Flutter widgets with a sample project, conversations, and usage data.*
 
 ## Pair two computers
 

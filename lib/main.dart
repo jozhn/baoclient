@@ -124,6 +124,7 @@ Future<void> syncFrameTheme() async {
   }
 }
 
+const appVersion = String.fromEnvironment('FLUTTER_BUILD_NAME');
 final notices = IdeNotifications();
 void toast(Object text) => notices.notify(IdeSeverity.info, '$text');
 Future<void> guard(Future<void> Function() task) async {
@@ -592,7 +593,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           ui('关于 BaoClient'),
           () => showIdeDialog(
             context,
-            message: 'BaoClient 0.3.3',
+            message: appVersion.isEmpty ? 'BaoClient' : 'BaoClient $appVersion',
             detail: ui('基于 BaoCode 与 Bao Link 的桌面控制器'),
             buttons: [ui('关闭')],
             cancel: null,

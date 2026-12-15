@@ -10,7 +10,7 @@
 
 ![浅色主题下的 BaoClient。左侧是项目和会话，中间讨论累计爬升的计算，右侧打开了远端的 TypeScript 文件。](docs/screenshots/workspace-zh.png)
 
-*截图由 Windows 版 BaoClient 0.3.2 的 Flutter 界面渲染，使用示例项目、对话和用量数据。*
+*截图由 Windows 版 BaoClient 的 Flutter 界面渲染，使用示例项目、对话和用量数据。*
 
 ## 配对两台电脑
 
