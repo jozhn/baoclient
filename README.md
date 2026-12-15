@@ -6,7 +6,7 @@
 
 Start a coding task on your workstation, then open the same conversation on your laptop. You can answer an approval request, inspect the files the agent changed, and decide what to keep. The project, agent, and model configuration stay on the workstation.
 
-**[Download the latest release](https://github.com/jozhn/baoclient/releases/latest)** · [Pair two computers](#pair-two-computers) · [Review changes](#review-changes) · [Build from source](#build-from-source) · [Get BaoCode](https://baocode.dev/download)
+**[Download v0.1.1](#download-baoclient)** · [Pair two computers](#pair-two-computers) · [Review changes](#review-changes) · [Build from source](#build-from-source) · [Get BaoCode](https://baocode.dev/download)
 
 ![BaoClient in Bao Light. The project sidebar, a conversation about elevation gain, and the remote TypeScript file appear side by side.](docs/screenshots/workspace-en.png)
 
@@ -14,19 +14,19 @@ Start a coding task on your workstation, then open the same conversation on your
 
 ## Download BaoClient
 
-Install BaoClient on the computer you want to work from. Run [BaoCode](https://baocode.dev/download) on the host. Choose your platform below or [browse the latest release](https://github.com/jozhn/baoclient/releases/latest).
+Install BaoClient on the computer you want to work from. Run [BaoCode](https://baocode.dev/download) on the host. The links below use the Cloudflare mirror. If a download fails, use [GitHub Releases](https://github.com/jozhn/baoclient/releases/latest).
 
 | Platform | Installer | Archive |
 | --- | --- | --- |
-| Windows x64 | [Setup EXE](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-x64-setup.exe) | [Portable ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-x64-portable.zip) |
-| Windows ARM64 | [Setup EXE](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-arm64-setup.exe) | [Portable ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-windows-arm64-portable.zip) |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-macos-universal.dmg) | [App ZIP](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-macos-universal.zip) |
-| Linux x64 | [DEB](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-amd64.deb) | [tar.gz](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-amd64.tar.gz) |
-| Linux ARM64 | [DEB](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-arm64.deb) | [tar.gz](https://github.com/jozhn/baoclient/releases/download/v0.1.0/BaoClient-0.1.0-linux-arm64.tar.gz) |
+| Windows x64 | [Setup EXE](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-windows-x64-setup.exe) | [Portable ZIP](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-windows-x64-portable.zip) |
+| Windows ARM64 | [Setup EXE](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-windows-arm64-setup.exe) | [Portable ZIP](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-windows-arm64-portable.zip) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-macos-universal.dmg) | [App ZIP](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-macos-universal.zip) |
+| Linux x64 | [DEB](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-linux-amd64.deb) | [tar.gz](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-linux-amd64.tar.gz) |
+| Linux ARM64 | [DEB](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-linux-arm64.deb) | [tar.gz](https://dl.bytegame.net/releases/v0.1.1/BaoClient-0.1.1-linux-arm64.tar.gz) |
 
 Most Intel and AMD PCs use **x64**. For portable Windows builds, extract the entire ZIP before running `BaoClient.exe`. On a Mac, open the DMG and drag BaoClient into Applications. Debian and Ubuntu users can install the DEB.
 
-**v0.1.0** · [Release notes](https://github.com/jozhn/baoclient/releases/tag/v0.1.0) · [SHA-256 checksums](https://github.com/jozhn/baoclient/releases/download/v0.1.0/SHA256SUMS.txt)
+**v0.1.1** · [Release notes](https://github.com/jozhn/baoclient/releases/tag/v0.1.1) · [SHA-256 checksums](https://dl.bytegame.net/releases/v0.1.1/SHA256SUMS.txt)
 
 Windows and Linux packages are unsigned. The macOS app has an ad hoc signature and has not been notarized by Apple. Your system may warn that it cannot verify the developer.
 
