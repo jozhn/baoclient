@@ -80,12 +80,16 @@ import 'package:path_provider/path_provider.dart';
 
 import 'client.dart';
 import 'screen.dart';
+import 'updates.dart';
+
+import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 
 part 'chat.dart';
 part 'choices.dart';
 part 'inline_edit.dart';
 part 'remote_panel.dart';
 part 'settings.dart';
+part 'settings_info.dart';
 
 part 'controls.dart';
 part 'actions.dart';
@@ -106,7 +110,9 @@ Future<void> main() async {
       await syncFrameTheme();
       themes.addListener(syncFrameTheme);
     }
-    runApp(BaoApp(Controller(store)));
+    final controller = Controller(store);
+    runApp(BaoApp(controller));
+    controller.updates.start();
   } catch (e) {
     runApp(
       MaterialApp(
@@ -124,7 +130,6 @@ Future<void> syncFrameTheme() async {
   }
 }
 
-const appVersion = String.fromEnvironment('FLUTTER_BUILD_NAME');
 final notices = IdeNotifications();
 void toast(Object text) => notices.notify(IdeSeverity.info, '$text');
 Future<void> guard(Future<void> Function() task) async {
@@ -288,6 +293,45 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   BonsoirDiscovery? browser;
   late final AppLifecycleListener life;
   bool devices = true, hidden = false;
+  final settingsKey = GlobalKey<_SettingsViewState>();
+  _Section? settingsTarget;
+  String? notifiedVersion;
+
+  void openSettings(_Section page) {
+    if (!mounted) return;
+    settingsKey.currentState?.choose(page);
+    setState(() {
+      settingsTarget = page;
+      devices = true;
+    });
+  }
+
+  void updateChanged() {
+    final updates = c.updates;
+    final release = updates.release;
+    if (!mounted ||
+        release == null ||
+        notifiedVersion == release.tag ||
+        !const {
+          UpdateStatus.ready,
+          UpdateStatus.unsupported,
+          UpdateStatus.unverified,
+        }.contains(updates.status)) {
+      return;
+    }
+    notifiedVersion = release.tag;
+    final label = updates.status == UpdateStatus.ready
+        ? ui('更新已下载')
+        : ui('发现新版本');
+    notices.notify(
+      IdeSeverity.info,
+      'BaoClient ${release.version} · $label',
+      primary: [
+        IdeNotificationAction(ui('查看'), () => openSettings(_Section.updates)),
+      ],
+    );
+  }
+
   String query = '', discoveryStatus = '正在查找附近的电脑…';
   final folded = <String>{};
   final scaffold = GlobalKey<ScaffoldState>();
@@ -298,6 +342,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     life = AppLifecycleListener(onResume: c.resume);
     WidgetsBinding.instance.addObserver(this);
     c.addListener(changed);
+    c.updates.addListener(updateChanged);
     c.store.preferences.addListener(preferencesChanged);
     preferencesChanged();
     if (c.store.last case final id? when c.store.autoConnect) {
@@ -450,6 +495,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   @override
   void dispose() {
     c.removeListener(changed);
+    c.updates.removeListener(updateChanged);
     WidgetsBinding.instance.removeObserver(this);
     life.dispose();
     find.dispose();
@@ -589,26 +635,14 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             cancel: null,
           ),
         ),
-        command(
-          ui('关于 BaoClient'),
-          () => showIdeDialog(
-            context,
-            message: appVersion.isEmpty ? 'BaoClient' : 'BaoClient $appVersion',
-            detail: ui('基于 BaoCode 与 Bao Link 的桌面控制器'),
-            buttons: [ui('关闭')],
-            cancel: null,
-            type: IdeDialogType.info,
-          ),
-        ),
+        command(ui('检查更新'), () => openSettings(_Section.updates)),
+        command(ui('关于 BaoClient'), () => openSettings(_Section.about)),
       ],
     };
   }
 
   Widget deviceButton() => menu(
-    {
-      'manage': ui('设备管理'),
-      if (c.online) 'screen': ui('远程屏幕'),
-    },
+    {'manage': ui('设备管理'), if (c.online) 'screen': ui('远程屏幕')},
     (key) async {
       switch (key) {
         case 'manage':
@@ -880,9 +914,14 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
               ),
               Expanded(
                 child: SettingsView(
+                  key: settingsKey,
+                  initialSection: settingsTarget?.name,
                   c: c,
                   pairing: pairing,
-                  onBack: () => setState(() => devices = false),
+                  onBack: () => setState(() {
+                    settingsTarget = null;
+                    devices = false;
+                  }),
                   onTheme: widget.onTheme,
                 ),
               ),

@@ -84,6 +84,12 @@ Windows 将控制端密钥保存在凭据管理器的 `baoclient/link-v2` 条目
 
 Windows 和 Linux 安装包未签名。macOS 应用使用本地临时签名，未通过 Apple 公证。流水线从 `pubspec.yaml` 读取版本号，不创建 Tag，也不发布 Release。
 
+## 更新
+
+**设置 → 更新** 会展示 [GitHub Releases](https://github.com/jozhn/baoclient/releases) 的更新说明。默认在启动时和每 6 小时检查一次，自动下载适合本机的安装包并校验 SHA-256。准备好更新时，打开下载目录，退出 BaoClient 后手动安装。选择 **仅手动检查** 可自行决定何时检查与下载，选择 **关闭** 可停用检查。
+
+发布正式版时，标签应与应用版本一致，格式为 `vX.Y.Z` 或 `X.Y.Z`。将更新内容写在 Release 正文中，上传 Actions 生成的各平台安装包并保留原文件名。如果 GitHub 未提供 SHA-256 摘要，可将各平台的校验文件合并成一份 `SHA256SUMS.txt` 一起上传。
+
 ## 从源码构建
 
 准备 Git、Flutter **3.47.5**（Dart **3.13.4**）和 rustup，通过 rustup 安装 Rust **1.97.1**。各平台的原生依赖见[桌面构建工作流](.github/workflows/baoclient.yml)。Windows x64 已在本机验证，macOS 和 Linux 仍需在对应系统上验证。

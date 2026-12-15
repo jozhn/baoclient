@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:bao_link/bao_link.dart';
 import 'package:baoclient/client.dart';
 import 'package:baoclient/main.dart';
+import 'package:baoclient/updates.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:flutter/material.dart';
@@ -35,6 +36,8 @@ void main() {
       ..codeSize = 16
       ..fontScale = 1.15
       ..autoConnect = false
+      ..updateMode = UpdateMode.manual
+      ..lastChecked = DateTime.utc(2026, 1, 1)
       ..discoverNearby = false
       ..confirmScreen = true
       ..notifyInput = false
@@ -51,6 +54,8 @@ void main() {
     expect(loaded.codeSize, 16);
     expect(loaded.fontScale, 1.15);
     expect(loaded.autoConnect, isFalse);
+    expect(loaded.updateMode, UpdateMode.manual);
+    expect(loaded.lastChecked!.toUtc(), DateTime.utc(2026, 1, 1));
     expect(loaded.discoverNearby, isFalse);
     expect(loaded.confirmScreen, isTrue);
     expect(loaded.notifyInput, isFalse);
@@ -66,6 +71,7 @@ void main() {
     expect(previous.fontScale, 1);
     expect(previous.discoverNearby, isTrue);
     expect(previous.autoConnect, isTrue);
+    expect(previous.updateMode, UpdateMode.automatic);
     file.writeAsStringSync(
       jsonEncode({
         'preferences': {'codeSize': -3, 'fontScale': 400, 'language': 'xx'},
@@ -144,6 +150,18 @@ void main() {
     await tester.tap(find.text('等待处理'));
     await tester.pumpAndSettle();
     expect(store.notifyInput, isFalse);
+    await select('updates');
+    expect(find.text('当前版本'), findsOneWidget);
+    expect(find.text('检查更新'), findsOneWidget);
+    await tester.ensureVisible(find.text('自动检查并下载'));
+    await tester.tap(find.text('自动检查并下载'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('仅手动检查'));
+    await tester.pumpAndSettle();
+    expect(LinkStore.read(file, key).updateMode, UpdateMode.manual);
+    await select('about');
+    expect(find.text('github.com/jozhn/baoclient'), findsOneWidget);
+    expect(find.text(key.id), findsOneWidget);
     await select('pair');
     expect(find.text('pairing-body'), findsOneWidget);
     await tester.tap(find.text('返回'));

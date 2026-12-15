@@ -84,6 +84,12 @@ Download the matching artifact from the run summary within 14 days. Each contain
 
 Windows installers are unsigned. macOS apps are signed locally with an ad hoc identity and have no Apple notarization. Linux packages are unsigned. The workflow reads the version from `pubspec.yaml` and does not create a tag or publish a release.
 
+## Updates
+
+**Settings → Updates** shows release notes from [GitHub Releases](https://github.com/jozhn/baoclient/releases). By default BaoClient checks at startup and every six hours, downloads the installer for your platform and verifies its SHA-256 checksum. Open the download folder, quit BaoClient and run the installer when ready. Choose **Check manually** to check and download on demand, or **Off** to disable checks.
+
+For maintainers, publish a stable release with a tag matching the app version (`vX.Y.Z` or `X.Y.Z`). Write the changes in the release description and attach the original installers from Actions. Keep their filenames intact. If GitHub provides no SHA-256 digest, attach a single `SHA256SUMS.txt` combining the checksums from all builds.
+
 ## Build from source
 
 Use Git, Flutter **3.47.5** with Dart **3.13.4**, and Rust **1.97.1** via rustup. The [desktop build workflow](.github/workflows/baoclient.yml) lists the native dependencies for each platform. Windows x64 has been tested locally. The macOS and Linux targets still need verification on those systems.

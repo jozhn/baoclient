@@ -17,7 +17,14 @@ enum _Section {
   theme('主题', 'Theme', Codicons.colorMode, '外观 深色 浅色 light dark'),
   language('语言', 'Language', Codicons.globe, '系统 中文 英语 english'),
   size('字号', 'Text size', Codicons.textSize, '字体 代码 缩放 font code zoom'),
-  notices('通知', 'Notifications', Codicons.bell, '提醒 任务 隐私 助手 群聊 alerts');
+  notices('通知', 'Notifications', Codicons.bell, '提醒 任务 隐私 助手 群聊 alerts'),
+  updates(
+    '更新',
+    'Updates',
+    Codicons.cloudDownload,
+    '版本 下载 检查 日志 version download release github',
+  ),
+  about('关于', 'About', Codicons.info, '官网 反馈 设备 ID GitHub website issues');
 
   const _Section(this.zh, this.en, this.icon, this.keywords);
   final String zh;
@@ -32,12 +39,14 @@ enum _Section {
 class SettingsView extends StatefulWidget {
   const SettingsView({
     super.key,
+    this.initialSection,
     required this.c,
     required this.pairing,
     required this.onBack,
     required this.onTheme,
   });
   final Controller c;
+  final String? initialSection;
   final Widget Function() pairing;
   final VoidCallback onBack;
   final Future<void> Function(String) onTheme;
@@ -51,7 +60,9 @@ class _SettingsViewState extends State<SettingsView> {
   LinkStore get prefs => c.store;
   final _search = TextEditingController();
   bool _collapsed = false;
-  late _Section _section = prefs.hosts.isEmpty ? _Section.pair : _Section.hosts;
+  late _Section _section =
+      _Section.values.asNameMap()[widget.initialSection] ??
+      (prefs.hosts.isEmpty ? _Section.pair : _Section.hosts);
   String tr(String zh, String en) =>
       Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
   String title(_Section item) => tr(item.zh, item.en);
@@ -122,6 +133,8 @@ class _SettingsViewState extends State<SettingsView> {
                           _Section.language => language(),
                           _Section.size => sizes(),
                           _Section.notices => notifications(),
+                          _Section.updates => updatesPage(),
+                          _Section.about => aboutPage(),
                         },
                       ),
                     ),

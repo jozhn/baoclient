@@ -1,0 +1,312 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ffi' show Abi;
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:baocode/update/update_settings.dart';
+import 'package:baocode/update/version.dart' show AppVersion;
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+export 'package:baocode/update/update_settings.dart' show UpdateMode;
+
+const repository = 'https://github.com/jozhn/baoclient';
+const appVersion = String.fromEnvironment('FLUTTER_BUILD_NAME');
+const buildNumber = String.fromEnvironment('FLUTTER_BUILD_NUMBER');
+
+enum UpdateStatus {
+  idle,
+  checking,
+  empty,
+  current,
+  available,
+  unsupported,
+  downloading,
+  ready,
+  failed,
+  rateLimited,
+  unverified,
+  corrupt,
+  storage,
+}
+
+class Release {
+  Release._(this.version, this.tag, this.notes, this.installer, this.hasSums);
+
+  final AppVersion version;
+  final String tag;
+  final String notes;
+  final ({String name, int size, String? digest})? installer;
+  final bool hasSums;
+
+  String get url => '$repository/releases/tag/$tag';
+  Uri asset(String name) =>
+      Uri.parse('$repository/releases/download/$tag/$name');
+
+  // Use the exact names produced by tool/package_*. Never derive a local
+  // path or download origin from an arbitrary asset URL.
+  static List<String> packages(AppVersion version, Abi abi) {
+    final prefix = 'BaoClient-$version-';
+    return switch (abi) {
+      Abi.windowsX64 => ['${prefix}windows-x64-setup.exe'],
+      Abi.windowsArm64 => ['${prefix}windows-arm64-setup.exe'],
+      Abi.linuxX64 => ['${prefix}linux-amd64.deb'],
+      Abi.linuxArm64 => ['${prefix}linux-arm64.deb'],
+      Abi.macosArm64 || Abi.macosX64 => [
+        '${prefix}macos-universal.dmg',
+        '${prefix}macos-${abi == Abi.macosArm64 ? 'arm64' : 'x64'}.dmg',
+      ],
+      _ => [],
+    };
+  }
+
+  static Release? latest(List<dynamic> items, Abi abi) {
+    Release? newest;
+    for (final item in items.whereType<Map>()) {
+      if (item['draft'] != false || item['prerelease'] != false) continue;
+      final tag = item['tag_name'];
+      if (tag is! String ||
+          !RegExp(r'^v?\d{1,9}\.\d{1,9}\.\d{1,9}$').hasMatch(tag)) {
+        continue;
+      }
+      final version = AppVersion.parse(tag);
+      if (newest != null && newest.version >= version) continue;
+      final assets = {
+        for (final asset in (item['assets'] as List).whereType<Map>())
+          if (asset['state'] == 'uploaded') asset['name']: asset,
+      };
+      final name = packages(version, abi).where(assets.containsKey).firstOrNull;
+      final size = assets[name]?['size'];
+      final digest = assets[name]?['digest'];
+      newest = Release._(
+        version,
+        tag,
+        (item['body'] as String? ?? '').trim(),
+        name != null && size is int && size > 0 && size <= 1024 * 1024 * 1024
+            ? (name: name, size: size, digest: digest as String?)
+            : null,
+        assets.containsKey('SHA256SUMS.txt'),
+      );
+    }
+    return newest;
+  }
+}
+
+class ClientUpdates extends ChangeNotifier {
+  ClientUpdates(
+    this.directory, {
+    required this.mode,
+    this.lastChecked,
+    this.onChecked,
+    this.version = appVersion,
+    this.clientFactory = http.Client.new,
+    Abi? abi,
+  }) : abi = abi ?? Abi.current();
+
+  final Directory directory;
+  final Abi abi;
+  final String version;
+  final http.Client Function() clientFactory;
+  final void Function(DateTime)? onChecked;
+  DateTime? lastChecked;
+  UpdateMode mode;
+  UpdateStatus status = UpdateStatus.idle;
+  Release? release;
+  int percent = 0;
+  Timer? _timer;
+  http.Client? _active;
+  static const timeout = Duration(seconds: 30);
+
+  bool get busy => _active != null;
+
+  void start() {
+    if (mode != UpdateMode.automatic || _timer != null) return;
+    _timer = Timer.periodic(const Duration(hours: 6), (_) => check());
+    unawaited(check());
+  }
+
+  void setMode(UpdateMode value) {
+    if (mode == value) return;
+    mode = value;
+    _cancel();
+    if (status != UpdateStatus.ready) {
+      status =
+          value == UpdateMode.manual &&
+              (status == UpdateStatus.available ||
+                  status == UpdateStatus.downloading)
+          ? UpdateStatus.available
+          : UpdateStatus.idle;
+    }
+    notifyListeners();
+    start();
+  }
+
+  void _cancel() {
+    _timer?.cancel();
+    _timer = null;
+    _active?.close();
+    _active = null;
+  }
+
+  @override
+  void dispose() {
+    _cancel();
+    super.dispose();
+  }
+
+  Future<void> check() => _run((client) async {
+    _set(UpdateStatus.checking);
+    final data = await _read(
+      client,
+      Uri.https('api.github.com', '/repos/jozhn/baoclient/releases', {
+        'per_page': '30',
+      }),
+    );
+    final latest = Release.latest(jsonDecode(data) as List, abi);
+    _ensureActive(client);
+    release = latest;
+    lastChecked = DateTime.now();
+    onChecked?.call(lastChecked!);
+    if (latest == null) return UpdateStatus.empty;
+    if (latest.version <= AppVersion.parse(version)) {
+      return UpdateStatus.current;
+    }
+    if (latest.installer == null) return UpdateStatus.unsupported;
+    if (mode == UpdateMode.manual) return UpdateStatus.available;
+    return _download(client, latest);
+  });
+
+  Future<void> download() async {
+    if (status == UpdateStatus.available) {
+      await _run((client) => _download(client, release!));
+    }
+  }
+
+  void _set(UpdateStatus value) {
+    status = value;
+    notifyListeners();
+  }
+
+  void _ensureActive(http.Client client) {
+    if (_active != client) throw const HttpException('Cancelled');
+  }
+
+  Future<void> _run(Future<UpdateStatus> Function(http.Client) task) async {
+    if (busy || mode == UpdateMode.none) return;
+    final client = _active = clientFactory();
+    UpdateStatus result;
+    try {
+      result = await task(client);
+    } on UpdateStatus catch (s) {
+      result = s;
+    } on FileSystemException {
+      result = UpdateStatus.storage;
+    } catch (_) {
+      result = UpdateStatus.failed;
+    } finally {
+      client.close();
+    }
+    if (_active == client) {
+      _active = null;
+      _set(result);
+    }
+  }
+
+  Future<Stream<List<int>>> _get(http.Client client, Uri uri) async {
+    for (var hops = 0; hops < 5; hops++) {
+      _ensureActive(client);
+      final request = http.Request('GET', uri)..followRedirects = false;
+      request.headers['User-Agent'] = 'BaoClient/$version';
+      final response = await client.send(request).timeout(timeout);
+      if (response.statusCode == 200) return response.stream.timeout(timeout);
+      if (response.statusCode == 429 ||
+          response.headers['x-ratelimit-remaining'] == '0') {
+        throw UpdateStatus.rateLimited;
+      }
+      final location = response.headers['location'];
+      if (!response.isRedirect || location == null) break;
+      uri = uri.resolve(location);
+      if (uri.scheme != 'https' ||
+          uri.userInfo.isNotEmpty ||
+          uri.port != 443 ||
+          !(uri.host == 'github.com' ||
+              uri.host.endsWith('.githubusercontent.com'))) {
+        break;
+      }
+      await response.stream.timeout(timeout).drain<void>();
+    }
+    throw UpdateStatus.failed;
+  }
+
+  Future<String> _read(http.Client client, Uri uri) async {
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in await _get(client, uri)) {
+      if (bytes.length + chunk.length > 8 * 1024 * 1024) {
+        throw UpdateStatus.failed;
+      }
+      bytes.add(chunk);
+    }
+    return utf8.decode(bytes.takeBytes());
+  }
+
+  Future<String> _hash(http.Client client, Release release) async {
+    final package = release.installer!;
+    if (package.digest case final digest?) {
+      if (RegExp(r'^sha256:[0-9a-fA-F]{64}$').hasMatch(digest)) {
+        return digest.substring(7).toLowerCase();
+      }
+    } else if (release.hasSums) {
+      final sums = await _read(client, release.asset('SHA256SUMS.txt'));
+      for (final line in const LineSplitter().convert(sums)) {
+        final match = RegExp(r'^([0-9a-fA-F]{64})\s+\*?(\S+)$')
+            .firstMatch(line);
+        if (match != null && match[2] == package.name) {
+          return match[1]!.toLowerCase();
+        }
+      }
+    }
+    throw UpdateStatus.unverified;
+  }
+
+  Future<UpdateStatus> _download(http.Client client, Release release) async {
+    final package = release.installer!;
+    percent = 0;
+    _set(UpdateStatus.downloading);
+    final expected = await _hash(client, release);
+    _ensureActive(client);
+    await directory.create(recursive: true);
+    final file = File('${directory.path}/${package.name}');
+    Future<bool> verified(File f) async =>
+        await f.length() == package.size &&
+        (await sha256.bind(f.openRead()).first).toString() == expected;
+
+    if (await file.exists() && await verified(file)) return UpdateStatus.ready;
+    final temp = await directory.createTemp('partial-');
+    try {
+      final partial = File('${temp.path}/package.part');
+      final stream = await _get(client, release.asset(package.name));
+      var received = 0;
+      await stream
+          .map((chunk) {
+            _ensureActive(client);
+            received += chunk.length;
+            if (received > package.size) throw UpdateStatus.corrupt;
+            final next = received * 100 ~/ package.size;
+            if (percent != next) {
+              percent = next;
+              notifyListeners();
+            }
+            return chunk;
+          })
+          .pipe(partial.openWrite());
+      if (!await verified(partial)) return UpdateStatus.corrupt;
+      _ensureActive(client);
+      await partial.rename(file.path);
+      return UpdateStatus.ready;
+    } finally {
+      await temp.delete(recursive: true);
+    }
+  }
+}

@@ -445,6 +445,18 @@ void main() {
     await shot('devices032');
     await tester.tapAt(const Offset(600, 450));
     await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Codicons.settingsGear).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('settings-updates')));
+    await tester.pumpAndSettle();
+    expect(find.text('检查更新'), findsOneWidget);
+    await shot('updates');
+    await tester.tap(find.byKey(const ValueKey('settings-about')));
+    await tester.pumpAndSettle();
+    expect(find.text('设备 ID'), findsOneWidget);
+    await shot('about');
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
     final model = tester.widget<ComposerPicker>(
       find.byKey(const ValueKey('model')),
     );

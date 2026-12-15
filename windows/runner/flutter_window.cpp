@@ -131,6 +131,35 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), "baocode/window",
       &flutter::StandardMethodCodec::GetInstance());
   buttons.SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "open" && call.arguments()) {
+      // Settings opens the project website or an existing download folder.
+      // Never execute the installer or accept a command line here.
+      const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+      const auto* text = args && args->count(Value("target"))
+                             ? std::get_if<std::string>(&args->at(Value("target")))
+                             : nullptr;
+      const int length = text ? MultiByteToWideChar(
+          CP_UTF8, MB_ERR_INVALID_CHARS, text->c_str(), -1, nullptr, 0) : 0;
+      bool opened = false;
+      if (length > 1) {
+        std::wstring target(length, L'\0');
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text->c_str(),
+                            -1, target.data(), length);
+        target.pop_back();
+        const std::wstring repo = L"https://github.com/jozhn/baoclient";
+        const bool website = target == repo || target.rfind(repo + L"/", 0) == 0;
+        const DWORD attrs = !website && target.size() > 3 && target[1] == L':'
+                                ? GetFileAttributesW(target.c_str())
+                                : INVALID_FILE_ATTRIBUTES;
+        if (website || (attrs != INVALID_FILE_ATTRIBUTES &&
+                        (attrs & FILE_ATTRIBUTE_DIRECTORY))) {
+          opened = reinterpret_cast<INT_PTR>(ShellExecuteW(
+              GetHandle(), L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+        }
+      }
+      result->Success(Value(opened));
+      return;
+    }
     if (call.method_name() == "screenCaption" && call.arguments()) {
       // Flutter reports physical client pixels, recalculated on resize and DPI changes.
       const auto* r = std::get_if<std::vector<int32_t>>(call.arguments());

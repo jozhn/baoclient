@@ -6,6 +6,8 @@ version: 0.1.0+1
 environment:
   sdk: ^3.13.4
 dependencies:
+  crypto: ^3.0.8
+  http: ^1.7.0
   flutter_svg: ^2.3.0
   bao_editor:
     path: .build/bao/packages/bao_editor

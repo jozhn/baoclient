@@ -1,4 +1,5 @@
 import 'strings.dart';
+import 'updates.dart';
 
 import 'dart:async';
 
@@ -44,6 +45,8 @@ class LinkStore {
   double fontScale = 1;
   double codeSize = 13;
   bool autoConnect = true;
+  UpdateMode updateMode = UpdateMode.defaultMode;
+  DateTime? lastChecked;
   bool discoverNearby = true;
   bool confirmScreen = false;
   bool notifyInput = true;
@@ -69,6 +72,8 @@ class LinkStore {
       codeSize = points.clamp(10, 20).roundToDouble();
     }
     autoConnect = prefs['autoConnect'] != false;
+    updateMode = UpdateMode.parse(prefs[UpdateMode.settingKey]);
+    lastChecked = DateTime.tryParse('${prefs['lastChecked']}')?.toLocal();
     discoverNearby = prefs['discoverNearby'] != false;
     confirmScreen = prefs['confirmScreen'] == true;
     notifyInput = prefs['notifyInput'] != false;
@@ -141,6 +146,8 @@ class LinkStore {
           'fontScale': fontScale,
           'codeSize': codeSize,
           'autoConnect': autoConnect,
+          UpdateMode.settingKey: updateMode.value,
+          'lastChecked': ?lastChecked?.toUtc().toIso8601String(),
           'discoverNearby': discoverNearby,
           'confirmScreen': confirmScreen,
           'notifyInput': notifyInput,
@@ -164,6 +171,15 @@ class Controller extends ChangeNotifier {
           ((key, relays) =>
               IrohLinkNode.bind(identity: key, relays: relays, portmap: false));
   final LinkStore store;
+  late final updates = ClientUpdates(
+    Directory('${store.file.parent.path}/updates'),
+    mode: store.updateMode,
+    lastChecked: store.lastChecked,
+    onChecked: (time) {
+      store.lastChecked = time;
+      store.save();
+    },
+  );
   final Bind bind;
   LinkNode? _node;
   LinkPeer? _peer;
@@ -657,6 +673,7 @@ class Controller extends ChangeNotifier {
 
   @override
   void dispose() {
+    updates.dispose();
     disconnect();
     super.dispose();
   }
