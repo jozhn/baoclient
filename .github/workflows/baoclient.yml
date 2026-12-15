@@ -11,7 +11,7 @@ on:
         default: all
         required: true
       architecture:
-        description: CPU architecture
+        description: CPU architecture (both produces one universal Mac app)
         type: choice
         options: [both, x64, arm64]
         default: both
@@ -40,15 +40,18 @@ jobs:
           version = re.search(r'^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$', pathlib.Path('pubspec.yaml').read_text(), re.M)
           if version is None:
               raise SystemExit('Invalid pubspec.yaml version')
+          arch = os.environ['ARCH']
+          if arch not in ('both', 'x64', 'arm64'):
+              raise SystemExit('Unknown CPU architecture')
           runners = {
               'windows': {'x64': 'windows-latest', 'arm64': 'windows-11-arm'},
               'linux': {'x64': 'ubuntu-24.04', 'arm64': 'ubuntu-24.04-arm'},
-              'macos': {'x64': 'macos-15-intel', 'arm64': 'macos-15'},
+              'macos': {'universal' if arch == 'both' else arch: 'macos-15'},
           }
           targets = [
               dict(platform=p, arch=a, runner=r)
               for p, arches in runners.items() for a, r in arches.items()
-              if os.environ['PLATFORM'] in ('all', p) and os.environ['ARCH'] in ('both', a)
+              if os.environ['PLATFORM'] in ('all', p) and arch in ('both', a)
           ]
           if not targets:
               raise SystemExit('Unsupported platform or architecture')
@@ -70,6 +73,7 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       RUSTUP_TOOLCHAIN: '1.97.1'
+      FLUTTER_VERSION: '3.47.5'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -82,23 +86,54 @@ jobs:
       - name: Set up Flutter for the native runner architecture
         shell: bash
         run: |
-          git clone --quiet --depth 1 --branch 3.47.5 https://github.com/flutter/flutter.git .build/flutter
+          git clone --quiet --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git .build/flutter
           flutter_bin="$PWD/.build/flutter/bin"
           if [[ "$RUNNER_OS" == Windows ]]; then flutter_bin=$(cygpath -w "$flutter_bin"); fi
           echo "$flutter_bin" >> "$GITHUB_PATH"
-      - name: Prepare toolchains and dependencies
+      - name: Cache Flutter engine and SDK tools
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .build/flutter/bin/cache
+          key: flutter-v1-${{ matrix.runner }}-${{ env.FLUTTER_VERSION }}
+      - name: Cache Dart packages
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
+          key: pub-v1-${{ matrix.runner }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('pubspec.lock') }}
+      - name: Prepare Flutter and BaoCode
         run: |
-          rustup toolchain install 1.97.1 --profile minimal
           flutter --version
           flutter precache --${{ matrix.platform }}
           dart tool/prepare.dart
           flutter pub get --enforce-lockfile
+      - name: Cache compiled iroh libraries
+        id: iroh
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .build/bao/packages/bao_iroh/build/prebuilt
+          key: iroh-v1-${{ matrix.runner }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('tool/build_iroh.sh', 'tool/prepare.dart', '.build/bao/packages/bao_iroh/rust/**') }}
+      - name: Compile iroh once for tests and release
+        if: steps.iroh.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          bash tool/build_iroh.sh
       - name: Analyze
         run: dart analyze
       - name: Test
-        run: flutter test --no-pub
+        run: flutter test --no-pub --reporter expanded
       - name: Build desktop application
-        run: flutter build ${{ matrix.platform }} --release --no-pub --no-tree-shake-icons
+        shell: python
+        run: |
+          import os, shutil, subprocess, time
+          target = os.environ['PLATFORM']
+          start = time.monotonic()
+          task = subprocess.Popen([shutil.which('flutter'), 'build', target, '--release', '--no-pub', '--no-tree-shake-icons'])
+          while True:
+              try:
+                  raise SystemExit(task.wait(timeout=30))
+              except subprocess.TimeoutExpired:
+                  print(f'{target} build still running · {int(time.monotonic() - start)}s elapsed', flush=True)
       - name: Create Windows installer and portable ZIP
         if: runner.os == 'Windows'
         shell: pwsh

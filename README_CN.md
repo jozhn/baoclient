@@ -72,7 +72,7 @@ Windows 将控制端密钥保存在凭据管理器的 `baoclient/link-v2` 条目
 
 ## 从 GitHub Actions 获取安装包
 
-打开 [Build BaoClient installers](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml)。维护者点击 **Run workflow** 后选择平台和架构。默认构建 Windows、macOS、Linux 各自的 x64 和 ARM64 版本，共六组。推送代码和提交 PR 都不会启动构建。
+打开 [Build BaoClient installers](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml)。维护者点击 **Run workflow** 后选择平台和架构。默认生成五组产物，覆盖六个目标。Windows、Linux 分别提供 x64 和 ARM64 版本，macOS 提供一个同时支持 Apple 芯片和 Intel 的 Universal 通用版。推送代码和提交 PR 都不会启动构建。
 
 在运行详情页的 **Artifacts** 中下载对应平台的产物，保存期为 14 天。每组产物包含 `SHA256SUMS.txt` 校验文件和两种包。
 

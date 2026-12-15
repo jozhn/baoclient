@@ -72,7 +72,7 @@ On Windows, closing the window keeps BaoClient connected in the system tray. Sel
 
 ## Download a build from GitHub Actions
 
-Open [Build BaoClient installers](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml). A maintainer can select **Run workflow** and choose a platform and architecture. The defaults build all six combinations of Windows, macOS, Linux and x64 or ARM64. Pushes and pull requests do not start builds.
+Open [Build BaoClient installers](https://github.com/jozhn/baoclient/actions/workflows/baoclient.yml). A maintainer can select **Run workflow** and choose a platform and architecture. The defaults produce five artifacts covering all six targets. Windows and Linux get separate x64 and ARM64 builds. macOS gets one Universal app for Apple silicon and Intel. Pushes and pull requests do not start builds.
 
 Download the matching artifact from the run summary within 14 days. Each contains `SHA256SUMS.txt` and two packages.
 
