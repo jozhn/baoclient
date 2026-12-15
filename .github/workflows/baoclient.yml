@@ -2,9 +2,6 @@ name: baoclient
 on:
   workflow_dispatch:
   pull_request:
-    paths:
-      - 'controller/**'
-      - '.github/workflows/baoclient.yml'
 permissions:
   contents: read
 jobs:
@@ -20,9 +17,6 @@ jobs:
           - os: ubuntu-24.04
             platform: linux
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: controller
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
@@ -48,5 +42,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: baoclient-${{ matrix.platform }}
-          path: controller/baoclient-${{ matrix.platform }}.*
+          path: baoclient-${{ matrix.platform }}.*
           if-no-files-found: error

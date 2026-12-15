@@ -7,17 +7,17 @@ environment:
 dependencies:
   flutter_svg: ^2.3.0
   bao_editor:
-    path: ../.build/bao/packages/bao_editor
+    path: .build/bao/packages/bao_editor
   baocode:
-    path: ../.build/bao
+    path: .build/bao
   flutter:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
   bao_link:
-    path: ../.build/bao/packages/bao_link
+    path: .build/bao/packages/bao_link
   bao_screen:
-    path: ../.build/bao/packages/bao_screen
+    path: .build/bao/packages/bao_screen
   bonsoir: ^7.1.5
   path_provider: ^2.1.5
   file_selector: ^1.0.3

@@ -6,7 +6,7 @@ const revision = '8784ed654c97cc747cf82faa7c52162b200437c2';
 const remote = 'https://github.com/baocode-dev/baocode.git';
 
 void main() {
-  final root = File.fromUri(Platform.script).parent.parent.parent;
+  final root = File.fromUri(Platform.script).parent.parent;
   final cache = Directory('${root.path}/.build/bao')
     ..createSync(recursive: true);
   final patch = File.fromUri(Platform.script.resolve('baocode.patch'));

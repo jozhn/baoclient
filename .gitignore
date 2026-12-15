@@ -7,3 +7,6 @@ build/
 *.iml
 *.log
 .DS_Store
+/coverage/
+/baoclient-*.zip
+/baoclient-*.tar.gz

@@ -28,91 +28,91 @@ packages:
   bao_agent:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_agent"
+      path: ".build/bao/packages/bao_agent"
       relative: true
     source: path
     version: "0.1.0"
   bao_conpty:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_conpty"
+      path: ".build/bao/packages/bao_conpty"
       relative: true
     source: path
     version: "0.1.0"
   bao_editor:
     dependency: "direct main"
     description:
-      path: "../.build/bao/packages/bao_editor"
+      path: ".build/bao/packages/bao_editor"
       relative: true
     source: path
     version: "0.1.0"
   bao_iroh:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_iroh"
+      path: ".build/bao/packages/bao_iroh"
       relative: true
     source: path
     version: "0.1.0"
   bao_link:
     dependency: "direct main"
     description:
-      path: "../.build/bao/packages/bao_link"
+      path: ".build/bao/packages/bao_link"
       relative: true
     source: path
     version: "0.1.0"
   bao_markdown:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_markdown"
+      path: ".build/bao/packages/bao_markdown"
       relative: true
     source: path
     version: "0.1.0"
   bao_pty:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_pty"
+      path: ".build/bao/packages/bao_pty"
       relative: true
     source: path
     version: "0.1.0"
   bao_remote:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_remote"
+      path: ".build/bao/packages/bao_remote"
       relative: true
     source: path
     version: "0.1.0"
   bao_sampler:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_sampler"
+      path: ".build/bao/packages/bao_sampler"
       relative: true
     source: path
     version: "0.1.0"
   bao_screen:
     dependency: "direct main"
     description:
-      path: "../.build/bao/packages/bao_screen"
+      path: ".build/bao/packages/bao_screen"
       relative: true
     source: path
     version: "0.1.0"
   bao_websearch:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_websearch"
+      path: ".build/bao/packages/bao_websearch"
       relative: true
     source: path
     version: "0.1.0"
   bao_xterm:
     dependency: transitive
     description:
-      path: "../.build/bao/packages/bao_xterm"
+      path: ".build/bao/packages/bao_xterm"
       relative: true
     source: path
     version: "0.1.0"
   baocode:
     dependency: "direct main"
     description:
-      path: "../.build/bao"
+      path: ".build/bao"
       relative: true
     source: path
     version: "2.0.13+46"
