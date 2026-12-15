@@ -1,4 +1,5 @@
 name: Build BaoClient installers
+run-name: "BaoClient · ${{ inputs.platform }} · ${{ inputs.architecture }} · ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
