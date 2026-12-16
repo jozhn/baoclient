@@ -22,12 +22,17 @@ enum _Section {
         'light dark color theme minimap font size text size interface size code size terminal size zoom scale blur loader width',
   ),
   language('语言', 'Language', Codicons.globe, '系统 中文 英语 english'),
-  notices('通知', 'Notifications', Codicons.bell, '提醒 任务 隐私 助手 群聊 alerts'),
+  notices(
+    '通知',
+    'Notifications',
+    Codicons.bell,
+    '系统通知 提醒 任务 隐私 助手 群聊 提示音 声音 试听 静音 alerts sound mute',
+  ),
   updates(
     '更新',
     'Updates',
     Codicons.cloudDownload,
-    '版本 下载 检查 日志 version download release github',
+    '版本 下载 检查 安装 重启 日志 version download install restart release github',
   ),
   about('关于', 'About', Codicons.info, '官网 反馈 设备 ID GitHub website issues');
 
@@ -508,54 +513,177 @@ class _SettingsViewState extends State<SettingsView> {
     );
   }
 
-  Widget notifications() => SettingsPage(
-    title: title(_Section.notices),
-    description: tr(
-      '连接电脑期间在 BaoClient 中显示提醒。',
-      'Show in-app alerts while connected.',
-    ),
-    children: [
-      SettingsCard(
-        children: [
-          SettingsSwitchRow(
-            label: tr('等待处理', 'Waiting for input'),
-            description: tr(
-              '智能体需要批准操作或回答问题时提醒。',
-              'An agent requests approval or asks a question.',
+  void setSound(String value) {
+    if (!mounted) return;
+    save(() => prefs.notificationSound = value);
+    guard(() => NotificationSound.play(ChannelAttentionHost.instance, value));
+  }
+
+  Future<void> chooseSound() async {
+    final file = await openFile(
+      acceptedTypeGroups: [
+        XTypeGroup(
+          label: tr('提示音', 'Notification sound'),
+          extensions: switch (Platform.operatingSystem) {
+            'windows' => ['wav'],
+            'macos' => ['wav', 'mp3', 'aiff', 'aif', 'caf', 'm4a'],
+            _ => ['wav', 'ogg', 'oga'],
+          },
+        ),
+      ],
+    );
+    if (file == null || !mounted) return;
+    var path = file.path;
+    if (Platform.isMacOS) {
+      // A sandboxed app loses access to the selected file on restart.
+      final dir = Directory(paths.join(prefs.file.parent.path, 'sounds'));
+      await dir.create(recursive: true);
+      final local = paths.join(dir.path, paths.basename(path));
+      if (path != local) await File(path).copy(local);
+      path = local;
+    }
+    setSound(path);
+  }
+
+  Widget notifications() {
+    final l10n = AppLocalizations.of(context)!;
+    final enabled = prefs.notificationsEnabled;
+    final when = NotificationsSettingsPage.whenName(context, prefs.notifyWhen);
+    final sound = prefs.notificationSound;
+    String soundName(String value) =>
+        NotificationsSettingsPage.soundName(context, value);
+    IdeMenuAction choice(String value) => IdeMenuAction(
+      soundName(value),
+      checked: sound == value,
+      onSelected: () => setSound(value),
+    );
+    return SettingsPage(
+      title: title(_Section.notices),
+      children: [
+        SettingsCard(
+          children: [
+            SettingsSwitchRow(
+              label: tr('系统通知', 'System notifications'),
+              description: tr(
+                '保持连接时，通过系统通知中心提醒你。',
+                'Show desktop notifications while connected.',
+              ),
+              value: enabled,
+              onChanged: (v) => save(() => prefs.notificationsEnabled = v),
             ),
-            value: prefs.notifyInput,
-            onChanged: (v) => save(() => prefs.notifyInput = v),
-          ),
-          SettingsSwitchRow(
-            label: tr('运行结束', 'Task finished'),
-            description: tr(
-              '智能体完成本轮任务时提醒。',
-              'An agent completes its current turn.',
+          ],
+        ),
+        SettingsGroup(
+          title: tr('通知事件', 'Notify me about'),
+          children: [
+            SettingsSwitchRow(
+              label: tr('等待处理', 'Waiting for input'),
+              description: l10n.notificationsEventNeedsInputDetail,
+              enabled: enabled,
+              value: prefs.notifyInput,
+              onChanged: (v) => save(() => prefs.notifyInput = v),
             ),
-            value: prefs.notifyDone,
-            onChanged: (v) => save(() => prefs.notifyDone = v),
-          ),
-          SettingsSwitchRow(
-            label: tr('助手与群聊', 'Bots and groups'),
-            description: tr('收到新的未读消息时提醒。', 'A new unread message arrives.'),
-            value: prefs.notifyBots,
-            onChanged: (v) => save(() => prefs.notifyBots = v),
-          ),
-        ],
-      ),
-      SettingsCard(
-        children: [
-          SettingsSwitchRow(
-            label: tr('隐藏通知详情', 'Hide notification details'),
-            description: tr(
-              '隐藏对话标题、助手名及群聊名称。',
-              'Do not show conversation titles, bot names or group names.',
+            SettingsSwitchRow(
+              label: tr('运行结束', 'Task finished'),
+              description: tr(
+                '智能体完成本轮任务时提醒。',
+                'An agent completes its current turn.',
+              ),
+              enabled: enabled,
+              value: prefs.notifyDone,
+              onChanged: (v) => save(() => prefs.notifyDone = v),
             ),
-            value: prefs.privateNotifications,
-            onChanged: (v) => save(() => prefs.privateNotifications = v),
-          ),
-        ],
-      ),
-    ],
-  );
+            SettingsSwitchRow(
+              label: tr('助手与群聊', 'Bots and groups'),
+              description: tr('收到新的未读消息时提醒。', 'A new unread message arrives.'),
+              enabled: enabled,
+              value: prefs.notifyBots,
+              onChanged: (v) => save(() => prefs.notifyBots = v),
+            ),
+          ],
+        ),
+        SettingsCard(
+          children: [
+            SettingsRow(
+              label: l10n.notificationsWhen,
+              description: tr(
+                '选择是否也提醒正在前台查看的对话。',
+                'Choose whether to notify you about the conversation in view.',
+              ),
+              trailing: SettingsDropdown(
+                current: when,
+                semanticLabel: l10n.notificationsWhenLabel(when),
+                entries: () => [
+                  for (final value in NotifyWhen.values)
+                    IdeMenuAction(
+                      NotificationsSettingsPage.whenName(context, value),
+                      checked: value == prefs.notifyWhen,
+                      onSelected: () => save(() => prefs.notifyWhen = value),
+                    ),
+                ],
+              ),
+            ),
+            SettingsRow(
+              label: l10n.notificationsSound,
+              trailing: FutureBuilder(
+                future: NotificationSound.systemSounds(),
+                builder: (_, sounds) => Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    SettingsDropdown(
+                      current: soundName(sound),
+                      semanticLabel: l10n.notificationsSoundLabel(
+                        soundName(sound),
+                      ),
+                      entries: () => [
+                        choice(NotificationSoundValue.microwave),
+                        choice(NotificationSoundValue.manOhYeah),
+                        choice(NotificationSoundValue.gulpGulpGulpGulp),
+                        choice(NotificationSoundValue.none),
+                        if (sounds.data case final system?
+                            when system.isNotEmpty) ...[
+                          const IdeMenuSeparator(),
+                          for (final name in system.keys)
+                            choice(NotificationSoundValue.system(name)),
+                        ],
+                        const IdeMenuSeparator(),
+                        if (NotificationSoundValue.isFile(sound)) choice(sound),
+                        IdeMenuAction(
+                          l10n.notificationsSoundChoose,
+                          onSelected: () => guard(chooseSound),
+                        ),
+                      ],
+                    ),
+                    IdeButton(
+                      label: l10n.notificationsSoundPlay,
+                      icon: Codicons.play,
+                      secondary: true,
+                      onPressed: sound == NotificationSoundValue.none
+                          ? null
+                          : () => guard(
+                              () => NotificationSound.play(
+                                ChannelAttentionHost.instance,
+                                sound,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            SettingsSwitchRow(
+              label: tr('隐藏通知详情', 'Hide notification details'),
+              description: tr(
+                '隐藏对话标题、助手名及群聊名称。',
+                'Do not show conversation titles, bot names or group names.',
+              ),
+              value: prefs.privateNotifications,
+              onChanged: (v) => save(() => prefs.privateNotifications = v),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
 }

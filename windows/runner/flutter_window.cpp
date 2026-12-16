@@ -1,6 +1,8 @@
 #include "flutter_window.h"
 
+#include <algorithm>
 #include <optional>
+#include <vector>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <wincodec.h>
@@ -8,7 +10,9 @@
 #include <cstring>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <mmsystem.h>
 #include <wincred.h>
+#include <winhttp.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
@@ -205,6 +209,76 @@ bool CopyReplyPng(HWND owner, const std::vector<uint8_t>& bytes) {
   return written;
 }
 
+std::wstring WideText(const std::string& text) {
+  if (text.empty() || text.find('\0') != std::string::npos) return {};
+  const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                         text.c_str(), -1, nullptr, 0);
+  if (!length) return {};
+  std::wstring wide(length, L'\0');
+  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), -1,
+                           wide.data(), length)) return {};
+  wide.pop_back();
+  return wide;
+}
+
+template <typename T>
+const T* Field(const flutter::EncodableMap* args, const char* key) {
+  if (!args) return nullptr;
+  const auto it = args->find(flutter::EncodableValue(key));
+  return it == args->end() ? nullptr : std::get_if<T>(&it->second);
+}
+
+struct WavSound {
+  std::wstring path;
+  std::vector<uint8_t> bytes;
+};
+
+// The worker owns the buffer until synchronous playback returns. Neither
+// the channel arguments nor the window need to outlive this callback.
+void CALLBACK PlayWav(PTP_CALLBACK_INSTANCE, void* context) {
+  std::unique_ptr<WavSound> sound(static_cast<WavSound*>(context));
+  if (sound->bytes.empty()) {
+    PlaySoundW(sound->path.c_str(), nullptr, SND_FILENAME | SND_SYNC | SND_NODEFAULT);
+  } else {
+    PlaySoundW(reinterpret_cast<LPCWSTR>(sound->bytes.data()), nullptr,
+               SND_MEMORY | SND_SYNC | SND_NODEFAULT);
+  }
+}
+
+bool IsWebUrl(const std::wstring& target) {
+  if (target.find_first_of(L"\r\n\t \"\\") != std::wstring::npos) return false;
+  URL_COMPONENTS url{};
+  url.dwStructSize = sizeof(url);
+  url.dwHostNameLength = static_cast<DWORD>(-1);
+  return WinHttpCrackUrl(target.c_str(), 0, 0, &url) && url.dwHostNameLength > 0 &&
+         (url.nScheme == INTERNET_SCHEME_HTTP || url.nScheme == INTERNET_SCHEME_HTTPS);
+}
+
+bool QueueWav(const flutter::EncodableMap* args) {
+  auto sound = std::make_unique<WavSound>();
+  if (const auto* bytes = Field<std::vector<uint8_t>>(args, "bytes")) {
+    // SND_MEMORY has no length parameter. Check the bundled RIFF envelope.
+    if (bytes->size() < 12 || std::memcmp(bytes->data(), "RIFF", 4) ||
+        std::memcmp(bytes->data() + 8, "WAVE", 4)) return false;
+    uint32_t size;
+    std::memcpy(&size, bytes->data() + 4, sizeof(size));
+    if (size < 4 || size > bytes->size() - 8) return false;
+    sound->bytes = *bytes;
+  } else if (const auto* path = Field<std::string>(args, "path")) {
+    sound->path = WideText(*path);
+    const auto length = sound->path.size();
+    if (length < 5 || _wcsicmp(sound->path.c_str() + length - 4, L".wav"))
+      return false;
+  } else {
+    return false;
+  }
+  auto* pending = sound.release();
+  if (TrySubmitThreadpoolCallback(PlayWav, pending, nullptr)) return true;
+  delete pending;
+  return false;
+}
+
+constexpr char kAttentionChannel[] = "baocode/attention";
 constexpr UINT kTrayMessage = WM_APP + 41;
 constexpr UINT kTrayId = 1;
 constexpr UINT_PTR kTrayCheck = 0xBA01;
@@ -244,6 +318,53 @@ void RestoreClient(HWND hwnd) {
   SetForegroundWindow(hwnd);
 }
 
+// Keep BaoCode's 8 x 6 silhouette, filled blue with white eyes for BaoClient.
+HICON TrayIcon() {
+  DWORD light = 0;
+  DWORD bytes = sizeof(light);
+  RegGetValueW(HKEY_CURRENT_USER,
+               L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+               L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &bytes);
+  const DWORD blue = light ? 0xFF155EEAu : 0xFF2979EBu;
+  const int size = std::max(8, GetSystemMetrics(SM_CXSMICON));
+  const int cell = size / 8;
+  const int left = (size - 8 * cell) / 2;
+  const int top = (size - 6 * cell) / 2;
+  BITMAPINFO bitmap{};
+  bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bitmap.bmiHeader.biWidth = size;
+  bitmap.bmiHeader.biHeight = -size;
+  bitmap.bmiHeader.biPlanes = 1;
+  bitmap.bmiHeader.biBitCount = 32;
+  void* bits = nullptr;
+  HBITMAP color = CreateDIBSection(nullptr, &bitmap, DIB_RGB_COLORS, &bits,
+                                   nullptr, 0);
+  if (!color) return nullptr;
+  auto* pixels = static_cast<DWORD*>(bits);
+  std::fill_n(pixels, size * size, 0u);
+  const auto fill = [&](int x, int y, int width, int height, DWORD ink) {
+    for (int row = 0; row < height; ++row) {
+      std::fill_n(pixels + (top + y + row) * size + left + x, width, ink);
+    }
+  };
+  fill(2 * cell, 0, 4 * cell, cell, blue);
+  fill(cell, cell, 6 * cell, cell, blue);
+  fill(0, 2 * cell, 8 * cell, 3 * cell, blue);
+  fill(cell, 5 * cell, 6 * cell, cell, blue);
+  for (int eye : {2, 5}) {
+    fill(eye * cell, 3 * cell - cell / 2, cell, cell + cell / 2, 0xFFFFFFFFu);
+  }
+  const std::vector<WORD> mask((size + 15) / 16 * size, 0);
+  ICONINFO info{};
+  info.fIcon = TRUE;
+  info.hbmColor = color;
+  info.hbmMask = CreateBitmap(size, size, 1, 1, mask.data());
+  HICON icon = CreateIconIndirect(&info);
+  DeleteObject(info.hbmMask);
+  DeleteObject(color);
+  return icon;
+}
+
 NOTIFYICONDATAW TrayData(HWND hwnd) {
   NOTIFYICONDATAW data{};
   data.cbSize = sizeof(data);
@@ -253,21 +374,24 @@ NOTIFYICONDATAW TrayData(HWND hwnd) {
 }
 }  // namespace
 
-bool FlutterWindow::EnsureTray(HWND hwnd) {
+bool FlutterWindow::EnsureTray(HWND hwnd, bool refresh) {
   NOTIFYICONIDENTIFIER id{};
   id.cbSize = sizeof(id);
   id.hWnd = hwnd;
   id.uID = kTrayId;
   RECT rect{};
-  if (tray_added_ && SUCCEEDED(Shell_NotifyIconGetRect(&id, &rect))) return true;
+  const bool present = tray_added_ && SUCCEEDED(Shell_NotifyIconGetRect(&id, &rect));
+  if (present && !refresh) return true;
 
   auto data = TrayData(hwnd);
   data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
   data.uCallbackMessage = kTrayMessage;
-  data.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON));
+  data.hIcon = TrayIcon();
+  if (!data.hIcon) return present;
   wcscpy_s(data.szTip, L"BaoClient");
-  tray_added_ = Shell_NotifyIconW(NIM_ADD, &data) ||
+  tray_added_ = (!present && Shell_NotifyIconW(NIM_ADD, &data)) ||
                 Shell_NotifyIconW(NIM_MODIFY, &data);
+  DestroyIcon(data.hIcon);
   if (tray_added_) {
     data.uVersion = NOTIFYICON_VERSION_4;
     tray_v4_ = Shell_NotifyIconW(NIM_SETVERSION, &data) != FALSE;
@@ -320,6 +444,52 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   using Value = flutter::EncodableValue;
+  flutter::MethodChannel<Value> attention(
+      flutter_controller_->engine()->messenger(), kAttentionChannel,
+      &flutter::StandardMethodCodec::GetInstance());
+  attention.SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto* args = call.arguments()
+        ? std::get_if<flutter::EncodableMap>(call.arguments()) : nullptr;
+    const auto hwnd = GetHandle();
+    if (call.method_name() == "notify") {
+      const auto* id = Field<std::string>(args, "id");
+      const auto* title = Field<std::string>(args, "title");
+      const auto* body = Field<std::string>(args, "body");
+      if (!id || !title || !body) {
+        result->Error("invalid", "Expected notification id, title and body");
+        return;
+      }
+      auto data = TrayData(hwnd);
+      data.uFlags = NIF_INFO;
+      data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND |
+                         NIIF_RESPECT_QUIET_TIME;
+      data.hBalloonIcon = LoadIconW(GetModuleHandleW(nullptr),
+                                   MAKEINTRESOURCEW(IDI_APP_ICON));
+      wcsncpy_s(data.szInfoTitle, WideText(*title).c_str(), _TRUNCATE);
+      const auto message = WideText(*body);
+      wcsncpy_s(data.szInfo, message.empty() ? L" " : message.c_str(), _TRUNCATE);
+      if (!EnsureTray(hwnd) || !Shell_NotifyIconW(NIM_MODIFY, &data)) {
+        result->Error("notify", "Cannot show tray notification");
+        return;
+      }
+      notified_id_ = *id;
+    } else if (call.method_name() == "playSound") {
+      if (!QueueWav(args)) {
+        result->Error("sound", "Cannot queue WAV sound");
+        return;
+      }
+    } else if (call.method_name() == "requestAttention") {
+      FLASHWINFO flash{};
+      flash.cbSize = sizeof(flash);
+      flash.hwnd = hwnd;
+      flash.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+      FlashWindowEx(&flash);
+    } else {
+      result->NotImplemented();
+      return;
+    }
+    result->Success();
+  });
   flutter::MethodChannel<Value> buttons(
       flutter_controller_->engine()->messenger(), "baocode/window",
       &flutter::StandardMethodCodec::GetInstance());
@@ -342,22 +512,14 @@ bool FlutterWindow::OnCreate() {
       return;
     }
     if (call.method_name() == "open" && call.arguments()) {
-      // Settings opens the project website or an existing download folder.
-      // Never execute the installer or accept a command line here.
+      // Chat opens web URLs. Settings also opens the local download folder.
+      // Never execute a file or pass a command line to the shell.
       const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-      const auto* text = args && args->count(Value("target"))
-                             ? std::get_if<std::string>(&args->at(Value("target")))
-                             : nullptr;
-      const int length = text ? MultiByteToWideChar(
-          CP_UTF8, MB_ERR_INVALID_CHARS, text->c_str(), -1, nullptr, 0) : 0;
+      const auto* text = Field<std::string>(args, "target");
+      const auto target = text ? WideText(*text) : std::wstring();
       bool opened = false;
-      if (length > 1) {
-        std::wstring target(length, L'\0');
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text->c_str(),
-                            -1, target.data(), length);
-        target.pop_back();
-        const std::wstring repo = L"https://github.com/jozhn/baoclient";
-        const bool website = target == repo || target.rfind(repo + L"/", 0) == 0;
+      if (!target.empty()) {
+        const bool website = IsWebUrl(target);
         const DWORD attrs = !website && target.size() > 3 && target[1] == L':'
                                 ? GetFileAttributesW(target.c_str())
                                 : INVALID_FILE_ATTRIBUTES;
@@ -494,10 +656,23 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (tray_v4_ ? (event == NIN_SELECT || event == NIN_KEYSELECT)
                  : event == WM_LBUTTONUP) {
       RestoreClient(hwnd);
+    } else if (event == NIN_BALLOONUSERCLICK && flutter_controller_) {
+      const auto id = notified_id_;
+      RestoreClient(hwnd);
+      using Value = flutter::EncodableValue;
+      flutter::MethodChannel<Value> channel(
+          flutter_controller_->engine()->messenger(), kAttentionChannel,
+          &flutter::StandardMethodCodec::GetInstance());
+      channel.InvokeMethod("open", std::make_unique<Value>(id));
     } else if (event == (tray_v4_ ? WM_CONTEXTMENU : WM_RBUTTONUP)) {
       ShowTrayMenu(hwnd);
     }
     return 0;
+  }
+  if (tray_added_ && !quitting_ &&
+      (message == WM_DPICHANGED || message == WM_THEMECHANGED ||
+       message == WM_SETTINGCHANGE)) {
+    EnsureTray(hwnd, true);
   }
   if ((taskbar_created_ && message == taskbar_created_) ||
       (message == WM_TIMER && wparam == kTrayCheck)) {

@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:image/image.dart' as img;
 
 import 'package:bao_link/bao_link.dart';
 import 'package:baoclient/client.dart';
@@ -8,10 +11,39 @@ import 'package:baocode/ide/ide_code_editor.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/theme/codicons.dart';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _DownloadPeer implements LinkPeer {
+  Json? saved;
+  int size = 6;
+  @override
+  Future<Object?> fetch(
+    String method, [
+    Map<String, Object?> params = const {},
+    Duration timeout = const Duration(seconds: 30),
+    Duration idle = const Duration(seconds: 30),
+  ]) async {
+    expect(method, LinkMethods.download);
+    saved = params;
+    return LinkPieces(
+      size,
+      Stream.fromIterable([
+        Uint8List.fromList([0, 1]),
+        Uint8List.fromList([2, 3, 4, 255]),
+      ]),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _Files extends Controller {
+  @override
+  final _DownloadPeer peer = _DownloadPeer();
   _Files() : super(LinkStore(File('unused'), LinkIdentity.generate())) {
     device = 'desktop';
     project = 'p';
@@ -29,13 +61,50 @@ class _Files extends Controller {
     });
   }
   final requests = <(String, Json)>[];
+  bool truncated = false;
+  bool oldHost = false;
+  bool indexFails = false;
   @override
   Future<Json> call(String method, [Json params = const {}]) async {
     requests.add((method, params));
     return switch (method) {
+      LinkMethods.files when indexFails => throw const LinkRemoteException(
+        'failed',
+        'Index unavailable',
+      ),
       LinkMethods.files => {
-        'paths': ['lib/app.dart', 'README.md'],
+        'paths': ['lib/app.dart', 'README.md', '.gitignore'],
         'changes': {'lib/app.dart': 'modified'},
+        if (truncated) 'truncated': true,
+      },
+      LinkMethods.folder when oldHost => throw const LinkRemoteException(
+        'unknown',
+        'Unsupported',
+      ),
+      LinkMethods.folder => switch (params['path']) {
+        '' => {
+          'folders': ['lib', 'build'],
+          'files': ['.gitignore', 'README.md'],
+        },
+        'lib' => {
+          'folders': [],
+          'files': ['app.dart', 'local.log'],
+        },
+        'build' => {
+          'folders': ['Release'],
+          'files': ['output.log'],
+        },
+        'build/Release' => {
+          'folders': [],
+          'files': ['Demo.exe', 'app.ico'],
+        },
+        _ => {'folders': [], 'files': []},
+      },
+      LinkMethods.download when params['path'] == 'build/Release/app.ico' => {
+        'data': base64Encode(img.encodeIco(img.Image(width: 16, height: 16))),
+      },
+      LinkMethods.read when params['path'] == 'build/Release/Demo.exe' => {
+        'binary': true,
       },
       LinkMethods.read => {'original': 'class Old {}', 'text': 'class Demo {}'},
       _ => {},
@@ -44,6 +113,155 @@ class _Files extends Controller {
 }
 
 void main() {
+  Future<void> showTree(
+    WidgetTester tester,
+    _Files c, {
+    String? initialFile,
+  }) async {
+    addTearDown(c.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('zh'),
+        home: Scaffold(
+          body: RemotePanel(
+            c,
+            initialFile: initialFile,
+            changes: false,
+            onClose: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Finder dimmed(String path) => find.descendant(
+    of: find.byKey(ValueKey(path)),
+    matching: find.byWidgetPredicate((w) => w is Opacity && w.opacity == 0.55),
+  );
+
+  testWidgets('disk entries augment the index lazily and remain searchable', (
+    tester,
+  ) async {
+    final c = _Files();
+    await showTree(tester, c);
+    expect(c.requests.map((r) => r.$1), [
+      LinkMethods.files,
+      LinkMethods.folder,
+    ]);
+    expect(dimmed('build'), findsOneWidget);
+    expect(dimmed('lib'), findsNothing);
+    expect(find.text('README.md'), findsOneWidget);
+    expect(find.text('output.log'), findsNothing);
+    await tester.tap(find.text('build'));
+    await tester.pumpAndSettle();
+    expect(c.requests.last.$2, {'project': 'p', 'path': 'build'});
+    expect(dimmed('build/output.log'), findsOneWidget);
+    await tester.tap(find.text('output.log'));
+    await tester.pumpAndSettle();
+    expect(c.requests.last.$2['path'], 'build/output.log');
+    expect(find.byType(IdeCodeEditor), findsOneWidget);
+    await tester.tap(find.text('lib'));
+    await tester.pumpAndSettle();
+    expect(dimmed('lib/local.log'), findsOneWidget);
+    expect(dimmed('lib/app.dart'), findsNothing);
+    await tester.tap(find.byIcon(Codicons.search).first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText).first, 'local.log');
+    await tester.pumpAndSettle();
+    expect(find.text('lib/local.log'), findsOneWidget);
+    expect(dimmed('lib/local.log'), findsOneWidget);
+    expect(find.text('README.md'), findsNothing);
+  });
+
+  testWidgets('deep links expand disk-only parents and preview ICO images', (
+    tester,
+  ) async {
+    final c = _Files();
+    await showTree(tester, c, initialFile: 'build/Release/app.ico');
+    expect(
+      c.requests
+          .where((r) => r.$1 == LinkMethods.folder)
+          .map((r) => r.$2['path']),
+      ['', 'build', 'build/Release'],
+    );
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(dimmed('build/Release/Demo.exe'), findsOneWidget);
+    await tester.tap(find.text('Demo.exe'));
+    await tester.pumpAndSettle();
+    expect(find.text('无法预览此文件，请另存后查看。'), findsOneWidget);
+    expect(c.peer.saved, isNull);
+  });
+
+  const channel = MethodChannel('plugins.flutter.io/file_selector');
+  testWidgets('right-clicking an ignored binary opens Save As with its name', (
+    tester,
+  ) async {
+    final c = _Files();
+    String? suggested;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getSavePath');
+      suggested = call.arguments['suggestedName'];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await showTree(tester, c, initialFile: 'build/Release/Demo.exe');
+    await tester.tap(
+      find.byKey(const ValueKey('build/Release/Demo.exe')),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('另存为'));
+    await tester.pumpAndSettle();
+    expect(suggested, 'Demo.exe');
+    expect(c.peer.saved, isNull);
+  });
+
+  test('Save As verifies streamed bytes before replacing a file', () async {
+    final c = _Files();
+    addTearDown(c.dispose);
+    final dir = await Directory.systemTemp.createTemp('baoclient-save-');
+    addTearDown(() => dir.delete(recursive: true));
+    final target = File('${dir.path}/saved.bin');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => target.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const path = 'build/Release/Demo.exe';
+    await download(c, path);
+    expect(c.peer.saved, {'project': 'p', 'path': path, 'pieces': true});
+    expect(await target.readAsBytes(), [0, 1, 2, 3, 4, 255]);
+    await target.writeAsString('keep this');
+    c.peer.size = 7;
+    await expectLater(download(c, path), throwsA(isA<String>()));
+    expect(await target.readAsString(), 'keep this');
+    expect(dir.listSync(), hasLength(1));
+  });
+
+  testWidgets('old hosts still show their project index', (tester) async {
+    await showTree(tester, _Files()..oldHost = true);
+    await tester.tap(find.text('lib'));
+    await tester.pumpAndSettle();
+    expect(find.text('app.dart'), findsOneWidget);
+    expect(find.text('build'), findsNothing);
+  });
+
+  for (final mode in ['truncated', 'failed']) {
+    testWidgets('a $mode index cannot mark disk entries as ignored', (
+      tester,
+    ) async {
+      final c = _Files()
+        ..truncated = mode == 'truncated'
+        ..indexFails = mode == 'failed';
+      await showTree(tester, c);
+      expect(find.text('build'), findsOneWidget);
+      expect(dimmed('build'), findsNothing);
+    });
+  }
+
   testWidgets(
     'compact panel opens files independently of the editor and can return to the tree',
     (tester) async {

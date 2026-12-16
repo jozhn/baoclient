@@ -91,14 +91,14 @@ class _RemotePanelState extends State<RemotePanel> {
   final search = TextEditingController();
   final expanded = <String>{};
   final collapsedChanges = <String>{};
-  bool searching = false, tree = true, allFiles = false, showList = true;
+  bool searching = false, tree = true, allFiles = true, showList = true;
   double listWidth = 220;
-  List<String>? paths;
+  _Entry? root;
   Map<String, dynamic> flags = {};
-  bool truncated = false;
+  bool truncated = false, hasIndex = false, folderSupported = true;
   String? loadError;
   int generation = 0, revision = 0;
-  final folders = <String, List<_Entry>>{};
+  final loaded = <String>{};
   final pending = <String>{};
   String? filePath, changePath;
   String? get selected => changes ? changePath : filePath;
@@ -139,7 +139,7 @@ class _RemotePanelState extends State<RemotePanel> {
       search.clear();
       searching = false;
     });
-    if (!changes && paths == null && !allFiles) refresh();
+    if (!changes && root == null) refresh();
   }
 
   Future<void> refresh() async {
@@ -148,33 +148,34 @@ class _RemotePanelState extends State<RemotePanel> {
       revision++;
       loadError = null;
       pending.clear();
-      folders.clear();
-      paths = null;
+      loaded.clear();
+      root = null;
+      flags = {};
+      hasIndex = false;
       truncated = false;
     });
-    if (allFiles) {
-      expanded.clear();
-      await readFolder('');
-      return;
-    }
     try {
       final data = await c.call(LinkMethods.files, {'project': project});
-      if (current && request == generation) {
-        setState(() {
-          paths = List<String>.from(data['paths'] ?? []);
-          flags = map(data['changes']);
-          truncated = data['truncated'] == true;
-        });
-      }
+      if (!current || request != generation) return;
+      root = _Entry.index((data['paths'] as List).whereType<String>());
+      flags = map(data['changes']);
+      truncated = data['truncated'] == true;
+      hasIndex = true;
     } catch (e) {
-      if (current && request == generation) {
+      if (!current || request != generation) return;
+      if (!allFiles || !folderSupported) {
         setState(() => loadError = describe(e));
+        return;
       }
+      root = _Entry.index(const []);
     }
+    if (allFiles && folderSupported) unawaited(readFolder(root!));
+    setState(() {});
   }
 
-  Future<void> readFolder(String path) async {
-    if (folders.containsKey(path) || !pending.add(path)) return;
+  Future<void> readFolder(_Entry dir) async {
+    final path = dir.path;
+    if (!folderSupported || loaded.contains(path) || !pending.add(path)) return;
     final request = generation;
     try {
       final data = await c.call(LinkMethods.folder, {
@@ -182,17 +183,27 @@ class _RemotePanelState extends State<RemotePanel> {
         'path': path,
       });
       if (!current || request != generation) return;
-      final prefix = path.isEmpty ? '' : '$path/';
-      folders[path] = [
-        for (final kind in ['folders', 'files'])
-          for (final name in (data[kind] as List).whereType<String>())
-            _Entry('$prefix$name', name, folder: kind == 'folders'),
-      ];
+      if (data['folders'] is! List || data['files'] is! List) {
+        throw const LinkRemoteException(
+          'unknown',
+          'Folder listing unavailable',
+        );
+      }
+      loaded.add(path);
+      dir.mergeFolder(data, completeIndex: hasIndex && !truncated);
+      for (final child in dir.children.values) {
+        if (child.folder && expanded.contains(child.path)) {
+          unawaited(readFolder(child));
+        }
+      }
     } catch (e) {
       if (!current || request != generation) return;
+      if (e is LinkRemoteException && e.code == 'unknown') {
+        folderSupported = false;
+      }
       if (path.isEmpty) {
-        loadError = describe(e);
-      } else {
+        if (!hasIndex) loadError = describe(e);
+      } else if (dir.children.isEmpty) {
         expanded.remove(path);
         toast(describe(e));
       }
@@ -399,63 +410,45 @@ class _RemotePanelState extends State<RemotePanel> {
     if (current) {
       setState(() {
         if (path == null || changePath == path) changePath = null;
-        paths = null;
+        generation++;
+        root = null;
         showList = true;
       });
     }
   }
 
-  _Entry? root;
-  List<String>? indexed;
   Widget browser(Map<String, Map<String, Object?>> edits) {
     final projectName =
         c.state?.projects.where((p) => p.id == project).firstOrNull?.name ?? '';
     final filter = search.text.trim().toLowerCase();
     final rows = <(_Entry, int, bool)>[];
-    final lazy = allFiles && !changes;
-    if (lazy) {
-      void add(String path, int indent) {
-        for (final node in folders[path] ?? <_Entry>[]) {
-          rows.add((node, indent, expanded.contains(node.path)));
-          if (node.folder && expanded.contains(node.path)) {
-            add(node.path, indent + 1);
+    final flat = filter.isNotEmpty || (changes && !tree);
+    void add(_Entry dir, int indent) {
+      for (final node in dir.children.values) {
+        if (flat) {
+          if (node.folder) {
+            add(node, 0);
+          } else if (node.path.toLowerCase().contains(filter)) {
+            rows.add((node, 0, false));
           }
+          continue;
         }
-      }
-
-      add('', 0);
-    } else if (changes || paths != null) {
-      final sources = changes ? edits.keys : paths!;
-      if (filter.isNotEmpty || (changes && !tree)) {
-        for (final path in sources.where(
-          (p) => p.toLowerCase().contains(filter),
-        )) {
-          rows.add((_Entry(path, path), 0, false));
-        }
-      } else {
-        if (!changes && !identical(indexed, paths)) {
-          indexed = paths;
-          root = _Entry.index(paths!);
-        }
-        void add(_Entry dir, int indent) {
-          for (final node in dir.children.values) {
-            final open =
-                node.folder &&
-                (changes
-                    ? !collapsedChanges.contains(node.path)
-                    : expanded.contains(node.path));
-            rows.add((node, indent, open));
-            if (open) add(node, indent + 1);
-          }
-        }
-
-        add(changes ? _Entry.index(edits.keys) : root!, 0);
+        final open =
+            node.folder &&
+            (changes
+                ? !collapsedChanges.contains(node.path)
+                : expanded.contains(node.path));
+        rows.add((node, indent, open));
+        if (open) add(node, indent + 1);
       }
     }
+
+    final directory = changes ? _Entry.index(edits.keys) : root;
+    if (directory != null) add(directory, 0);
     final loading =
         !changes &&
         loadError == null &&
-        (lazy ? !folders.containsKey('') : paths == null);
+        (root == null || (rows.isEmpty && pending.contains('')));
     final heading = changes ? tr('本次对话', 'This chat') : projectName;
     return Column(
       children: [
@@ -474,15 +467,14 @@ class _RemotePanelState extends State<RemotePanel> {
                   ),
                 ),
               ),
-              if (!lazy)
-                tool(
-                  Codicons.search,
-                  tr('搜索文件', 'Search files'),
-                  () => setState(() {
-                    searching = !searching;
-                    search.clear();
-                  }),
-                ),
+              tool(
+                Codicons.search,
+                tr('搜索文件', 'Search files'),
+                () => setState(() {
+                  searching = !searching;
+                  search.clear();
+                }),
+              ),
               if (changes)
                 tool(
                   tree ? Codicons.listFlat : Codicons.listTree,
@@ -496,20 +488,22 @@ class _RemotePanelState extends State<RemotePanel> {
                   tr('全部折叠', 'Collapse all'),
                   () => setState(expanded.clear),
                 ),
-                menu(
-                  {
-                    'index': tr('项目索引', 'Project index'),
-                    'all': tr('全部目录（含忽略文件）', 'All folders'),
-                  },
-                  (mode) async {
-                    allFiles = mode == 'all';
-                    search.clear();
-                    searching = false;
-                    expanded.clear();
-                    await refresh();
-                  },
-                  checked: lazy ? 'all' : 'index',
-                ),
+                if (folderSupported)
+                  menu(
+                    {
+                      'index': tr('仅项目索引', 'Project index only'),
+                      'all': tr(
+                        '全部目录（含忽略文件）',
+                        'All folders, including ignored files',
+                      ),
+                    },
+                    (mode) async {
+                      if (allFiles == (mode == 'all')) return;
+                      allFiles = mode == 'all';
+                      await refresh();
+                    },
+                    checked: allFiles ? 'all' : 'index',
+                  ),
               ],
             ],
           ),
@@ -529,7 +523,12 @@ class _RemotePanelState extends State<RemotePanel> {
           Padding(
             padding: const EdgeInsets.all(6),
             child: Text(
-              tr('仅列出部分文件，可切换至全部目录。', 'Partial index. Use All folders.'),
+              allFiles && folderSupported
+                  ? tr(
+                      '索引不完整，展开目录可查看更多文件。',
+                      'Partial index. Expand folders to see more files.',
+                    )
+                  : tr('仅列出部分索引文件。', 'Only part of the project is indexed.'),
               style: small,
             ),
           ),
@@ -548,7 +547,7 @@ class _RemotePanelState extends State<RemotePanel> {
                   ),
                 )
               : ListView.builder(
-                  key: ValueKey((changes, lazy)),
+                  key: ValueKey((changes, allFiles)),
                   itemCount: rows.length,
                   itemBuilder: (_, i) {
                     final (node, level, open) = rows[i];
@@ -560,7 +559,7 @@ class _RemotePanelState extends State<RemotePanel> {
                           final set = changes ? collapsedChanges : expanded;
                           if (!set.add(path)) set.remove(path);
                         });
-                        if (!open && lazy) readFolder(path);
+                        if (!open && !changes && allFiles) readFolder(node);
                       } else {
                         setState(() {
                           if (changes) {
@@ -611,30 +610,41 @@ class _RemotePanelState extends State<RemotePanel> {
                               : AppColors.text;
                           return Row(
                             children: [
-                              SizedBox(width: (level * 9.0).clamp(0, 55)),
-                              if (node.folder)
-                                pending.contains(path)
-                                    ? const PixelLoader.subagent()
-                                    : Icon(
-                                        open
-                                            ? Codicons.chevronDown
-                                            : Codicons.chevronRight,
-                                        size: 14,
-                                        color: AppColors.textMuted,
-                                      )
-                              else
-                                const SizedBox(width: 14),
-                              if (node.folder)
-                                FolderIcon(path, expanded: open)
-                              else
-                                FileIcon(path),
-                              const SizedBox(width: 5),
                               Expanded(
-                                child: Text(
-                                  node.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: small.copyWith(color: color),
+                                child: Opacity(
+                                  opacity: node.unindexed ? 0.55 : 1,
+                                  child: Row(
+                                    children: [
+                                      SizedBox(
+                                        width: (level * 9.0).clamp(0, 55),
+                                      ),
+                                      if (node.folder)
+                                        pending.contains(path)
+                                            ? const PixelLoader.subagent()
+                                            : Icon(
+                                                open
+                                                    ? Codicons.chevronDown
+                                                    : Codicons.chevronRight,
+                                                size: 14,
+                                                color: AppColors.textMuted,
+                                              )
+                                      else
+                                        const SizedBox(width: 14),
+                                      if (node.folder)
+                                        FolderIcon(path, expanded: open)
+                                      else
+                                        FileIcon(path),
+                                      const SizedBox(width: 5),
+                                      Expanded(
+                                        child: Text(
+                                          flat ? path : node.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: small.copyWith(color: color),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                               if (hover || popup.isOpen)
@@ -691,10 +701,50 @@ class _RemotePanelState extends State<RemotePanel> {
 }
 
 class _Entry {
-  _Entry(this.path, this.name, {this.folder = false});
+  _Entry(this.path, this.name, {this.folder = false, this.unindexed = false});
   final String path, name;
-  final bool folder;
+  final bool folder, unindexed;
   final children = <String, _Entry>{};
+
+  // The folder RPC lists a single level on disk, including ignored files.
+  // Keep the indexed subtrees so search doesn't have to walk the remote disk.
+  void mergeFolder(Json data, {required bool completeIndex}) {
+    final prefix = path.isEmpty ? '' : '$path/';
+    for (final kind in ['folders', 'files']) {
+      final isFolder = kind == 'folders';
+      for (final child in (data[kind] as List).whereType<String>()) {
+        if (child.isEmpty ||
+            child == '.' ||
+            child == '..' ||
+            child.contains('/') ||
+            child.contains(r'\')) {
+          continue;
+        }
+        if (children[child]?.folder == isFolder) continue;
+        children[child] = _Entry(
+          '$prefix$child',
+          child,
+          folder: isFolder,
+          unindexed: completeIndex,
+        );
+      }
+    }
+    sortChildren();
+  }
+
+  void sortChildren() {
+    final nodes = children.values.toList()
+      ..sort(
+        (a, b) => a.folder != b.folder
+            ? (a.folder ? -1 : 1)
+            : a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+      );
+    children.clear();
+    for (final node in nodes) {
+      children[node.name] = node;
+    }
+  }
+
   static _Entry index(Iterable<String> paths) {
     final root = _Entry('', '', folder: true);
     for (final path in paths) {
@@ -710,15 +760,8 @@ class _Entry {
       }
     }
     void sort(_Entry dir) {
-      final nodes = dir.children.values.toList()
-        ..sort(
-          (a, b) => a.folder != b.folder
-              ? (a.folder ? -1 : 1)
-              : a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-        );
-      dir.children.clear();
-      for (final item in nodes) {
-        dir.children[item.name] = item;
+      dir.sortChildren();
+      for (final item in dir.children.values) {
         if (item.folder) sort(item);
       }
     }
@@ -759,23 +802,13 @@ class _PreviewState extends State<_Preview> {
   }
 
   Future<Json> load() async {
-    final picture = RegExp(
-      r'\.(gif|webp|jpe?g|png)$',
-      caseSensitive: false,
-    ).hasMatch(widget.path);
-    final data = await widget.c.call(
-      picture ? LinkMethods.image : LinkMethods.read,
-      {'project': widget.c.project, 'path': widget.path},
-    );
+    final data = await _readPreview(widget.c, widget.path);
     if (!mounted) return data;
     if (data['text'] case final String text) {
       controller.document.replaceText(text);
       controller
         ..syncFromDocument(reveal: false)
         ..detectIndentation();
-    }
-    if (data['data'] case final String encoded) {
-      data['picture'] = base64Decode(encoded);
     }
     return data;
   }

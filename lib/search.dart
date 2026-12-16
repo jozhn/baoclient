@@ -61,11 +61,7 @@ extension _Palette on _WorkbenchState {
         _RemoteAgent(
           s,
           Project(projects[s.project]?.name ?? s.project, s.project),
-          switch (s.status) {
-            LinkSessionStatus.running => ThreadStatus.running,
-            LinkSessionStatus.needsInput => ThreadStatus.needsInput,
-            _ => c.isUnread(s) ? ThreadStatus.unread : ThreadStatus.idle,
-          },
+          _sidebarStatus(c, s),
         ),
     ];
     final mod = Platform.isMacOS ? '⌘' : 'Ctrl+';

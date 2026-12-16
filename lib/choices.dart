@@ -3,9 +3,10 @@ part of 'main.dart';
 /// Keep Link option IDs unchanged. The desktop sends display strings in
 /// its own language, so translate known choices at the rendering boundary.
 class RemoteChoices extends StatelessWidget {
-  const RemoteChoices(this.c, this.focus, {super.key});
+  const RemoteChoices(this.c, this.focus, {super.key, this.tapRegionGroupId});
   final Controller c;
   final FocusNode focus;
+  final Object? tapRegionGroupId;
 
   KernelOption option(BuildContext context, String kind, LinkOption o) {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
@@ -184,6 +185,7 @@ class RemoteChoices extends StatelessWidget {
       ].join(' · ');
       return ComposerPicker(
         key: ValueKey(ch.kind),
+        tapRegionGroupId: tapRegionGroupId,
         options: options,
         selected: selected,
         label: pickerLabel,

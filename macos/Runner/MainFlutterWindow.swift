@@ -3,6 +3,7 @@ import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
   private var appearanceChannel: FlutterMethodChannel?
+  private var attention: Attention?
   private var tray: NSStatusItem?
 
   override func performClose(_ sender: Any?) {
@@ -28,9 +29,20 @@ class MainFlutterWindow: NSWindow {
 
     super.awakeFromNib()
 
+    attention = Attention(messenger: flutterViewController.engine.binaryMessenger) { [weak self] in
+      self?.showClient()
+    }
     appearanceChannel = FlutterMethodChannel(
       name: "baocode/window", binaryMessenger: flutterViewController.engine.binaryMessenger)
     appearanceChannel?.setMethodCallHandler { [weak self, weak content] call, result in
+      if call.method == "installUpdate", let path = call.arguments as? String {
+        AppUpdate.install(archive: URL(fileURLWithPath: path), result: result)
+        return
+      }
+      if call.method == "waitForPreviousInstance" {
+        AppUpdate.waitForPreviousInstance(result)
+        return
+      }
       if call.method == "writePasteboardImage",
          let args = call.arguments as? [String: Any],
          let data = (args["bytes"] as? FlutterStandardTypedData)?.data,

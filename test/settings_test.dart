@@ -6,6 +6,7 @@ import 'package:baoclient/client.dart';
 import 'package:baoclient/main.dart';
 import 'package:baoclient/updates.dart';
 import 'package:baocode/l10n/app_localizations.dart';
+import 'package:baocode/notifications/attention_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -39,6 +40,9 @@ void main() {
       ..lastChecked = DateTime.utc(2026, 1, 1)
       ..discoverNearby = false
       ..confirmScreen = true
+      ..notificationsEnabled = false
+      ..notifyWhen = NotifyWhen.always
+      ..notificationSound = NotificationSoundValue.none
       ..notifyInput = false
       ..notifyDone = false
       ..notifyBots = false
@@ -57,6 +61,9 @@ void main() {
     expect(loaded.lastChecked!.toUtc(), DateTime.utc(2026, 1, 1));
     expect(loaded.discoverNearby, isFalse);
     expect(loaded.confirmScreen, isTrue);
+    expect(loaded.notificationsEnabled, isFalse);
+    expect(loaded.notifyWhen, NotifyWhen.always);
+    expect(loaded.notificationSound, NotificationSoundValue.none);
     expect(loaded.notifyInput, isFalse);
     expect(loaded.notifyDone, isFalse);
     expect(loaded.notifyBots, isFalse);
@@ -70,6 +77,9 @@ void main() {
     expect(previous.fontScale, 1);
     expect(previous.discoverNearby, isTrue);
     expect(previous.autoConnect, isTrue);
+    expect(previous.notificationsEnabled, isTrue);
+    expect(previous.notifyWhen, NotifyWhen.unfocused);
+    expect(previous.notificationSound, NotificationSoundValue.microwave);
     expect(previous.updateMode, UpdateMode.automatic);
     file.writeAsStringSync(
       jsonEncode({
@@ -150,9 +160,31 @@ void main() {
     await select('language');
     expect(find.text('显示语言'), findsOneWidget);
     await select('notices');
+    expect(find.text('系统通知'), findsOneWidget);
+    await tester.ensureVisible(find.text('等待处理'));
     await tester.tap(find.text('等待处理'));
     await tester.pumpAndSettle();
     expect(store.notifyInput, isFalse);
+    await tester.ensureVisible(find.text('我没在看它时'));
+    await tester.tap(find.text('我没在看它时'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('总是'));
+    await tester.pumpAndSettle();
+    expect(store.notifyWhen, NotifyWhen.always);
+    await tester.ensureVisible(find.text('微波炉“叮”'));
+    await tester.tap(find.text('微波炉“叮”'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('无'));
+    await tester.pumpAndSettle();
+    expect(
+      LinkStore.read(file, key).notificationSound,
+      NotificationSoundValue.none,
+    );
+    await tester.drag(find.text('提示音'), const Offset(0, 500));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('系统通知'));
+    await tester.pumpAndSettle();
+    expect(LinkStore.read(file, key).notificationsEnabled, isFalse);
     await select('updates');
     expect(find.text('当前版本'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);

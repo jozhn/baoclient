@@ -107,7 +107,13 @@ On Windows, closing the window keeps BaoClient connected in the system tray. Sel
 
 BaoClient first checks the `dl.bytegame.net` mirror. It verifies the update manifest’s Ed25519 signature and checks the installer’s SHA-256 against the signed manifest. If the mirror is unavailable or verification fails, BaoClient gets the release and its SHA-256 checksum directly from GitHub.
 
-Open the download folder, quit BaoClient and run the installer when ready. Choose **Check manually** to check and download on demand, or **Off** to disable checks.
+Click **Install and restart** in the download notification or **Settings → Updates**. BaoClient verifies the download again, updates in place and reopens. If you cancel a system authorization prompt, the download stays available for another attempt.
+
+- Windows supports installed and portable copies. Portable copies stay portable.
+- macOS uses the app ZIP and checks the bundle identifier, version and code signature. Move BaoClient off the disk image into a writable folder first. If prompted, select the folder containing BaoClient to grant access. DMG-only releases require manual installation.
+- Linux DEB installations use `pkexec` and `dpkg` with system authorization. Portable copies use the matching tar.gz archive and need a dedicated writable directory.
+
+Choose **Check manually** to check and download on demand, or **Off** to disable checks.
 
 ## Build from source
 

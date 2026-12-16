@@ -263,6 +263,17 @@ extension _InfoPages on _SettingsViewState {
         '$version 已下载并通过 SHA-256 校验。',
         '$version downloaded and verified with SHA-256.',
       ),
+      UpdateStatus.installing => tr(
+        '正在安装更新，请按系统提示授权。完成后将自动重启 BaoClient…',
+        'Installing the update. Approve any system prompts. BaoClient will restart when ready…',
+      ),
+      UpdateStatus.readOnlyInstall => ui(
+        '当前位置不可写，请将 BaoClient 移到可写目录，重新打开后再更新。',
+      ),
+      UpdateStatus.installFailed => tr(
+        '安装未完成。请重试或打开下载目录手动安装。',
+        'Installation did not finish. Retry or open the download folder to install manually.',
+      ),
       UpdateStatus.failed => tr(
         '无法获取更新，请检查网络连接后重试。',
         'Could not retrieve the update. Check your connection and try again.',
@@ -287,10 +298,15 @@ extension _InfoPages on _SettingsViewState {
     return SettingsRow(
       label: text,
       description: status == UpdateStatus.ready
-          ? tr(
-              '退出 BaoClient 后手动安装 ${service.release!.installer!.name}',
-              'Quit BaoClient before installing ${service.release!.installer!.name}',
-            )
+          ? service.canInstall
+                ? tr(
+                    '点击后将退出 BaoClient，安装完成后自动重新打开。',
+                    'BaoClient will quit and reopen automatically after installation.',
+                  )
+                : tr(
+                    '退出 BaoClient 后手动安装 ${service.release!.installer!.name}',
+                    'Quit BaoClient before installing ${service.release!.installer!.name}',
+                  )
           : null,
       trailing: switch (status) {
         UpdateStatus.rateLimited || UpdateStatus.failed => IdeButton(
@@ -302,9 +318,28 @@ extension _InfoPages on _SettingsViewState {
           label: tr('下载更新', 'Download'),
           onPressed: service.download,
         ),
-        UpdateStatus.ready => IdeButton(
-          label: tr('打开下载目录', 'Show in folder'),
-          onPressed: () => openTarget(service.directory.path),
+        UpdateStatus.ready ||
+        UpdateStatus.installFailed ||
+        UpdateStatus.readOnlyInstall => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (service.canInstall) ...[
+              tool(
+                Codicons.folderOpened,
+                tr('打开下载目录', 'Show in folder'),
+                () => openTarget(service.directory.path),
+              ),
+              const SizedBox(width: 6),
+              IdeButton(
+                label: tr('安装并重启', 'Install and restart'),
+                onPressed: service.installAndRestart,
+              ),
+            ] else
+              IdeButton(
+                label: tr('打开下载目录', 'Show in folder'),
+                onPressed: () => openTarget(service.directory.path),
+              ),
+          ],
         ),
         UpdateStatus.unsupported || UpdateStatus.unverified => IdeButton(
           label: tr('查看发布页', 'View release'),

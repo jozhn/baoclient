@@ -55,7 +55,8 @@ Section: devel
 Priority: optional
 Maintainer: BaoClient contributors <jozhn@users.noreply.github.com>
 Homepage: https://github.com/jozhn/baoclient
-Depends: $deps, libegl1, libgles2
+Depends: $deps, libegl1, libgles2, libnotify-bin
+Recommends: pipewire-bin | pulseaudio-utils | alsa-utils
 Description: Desktop controller for BaoCode
  Pair a computer and work with its remote coding sessions.
 EOF

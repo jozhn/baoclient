@@ -11,13 +11,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:baocode/base/smooth_scroll.dart' show BaoScrollBehavior;
+import 'package:baocode/base/mouse_navigation.dart';
+import 'package:baocode/chat/agent_view.dart';
 import 'package:baocode/chat/chat_feed.dart';
+import 'package:baocode/chat/chat_keys.dart' show ChatKeys;
+import 'package:baocode/keybindings/chat_keybindings.dart' show ChatCommandIds;
+import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/chat/widgets/agent_step.dart';
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart'
-    show UserMessageBubble;
+    show UserMessageBubble, UserMessageEditMorph, UserMessageViewer;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart'
-    show ComposerMessage, UserPlace, ModelSettingChoice;
+    show ChatSession, ComposerMessage, UserPlace, ModelSettingChoice;
 import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
 import 'package:baocode/chat/composer/kernel_option_text.dart';
 import 'package:baocode/chat/composer/composer.dart';
@@ -31,16 +37,23 @@ import 'package:baocode/kernel/kernel_types.dart'
     show
         KernelOption,
         KernelOptionGroup,
+        KernelTask,
+        KernelTaskKind,
         ContextUsage,
         ContextSegment,
         RateLimitWindow,
         UsageStats;
 import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
+import 'package:baocode/chat/panels/queue_panel.dart';
 import 'package:baocode/workspace/window_header/header_menu.dart';
 import 'package:baocode/workspace/window_header/header_menu_bar.dart';
 import 'package:baocode/ide/ide_modal.dart';
 import 'package:baocode/ide/ide_notifications.dart';
+import 'package:baocode/notifications/attention_host.dart';
+import 'package:baocode/notifications/attention_settings.dart';
+import 'package:baocode/notifications/notification_sound.dart';
+import 'package:baocode/settings/pages/notifications_page.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/ide/ide_back_button.dart' show IdeBackButton;
@@ -51,11 +64,27 @@ import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/ide/ide_button.dart';
 import 'package:baocode/ide/ide_dialog.dart';
-import 'package:baocode/sidebar/sidebar.dart' show Sidebar, SidebarIconButton;
+import 'package:baocode/sidebar/sidebar.dart'
+    show
+        Sidebar,
+        SidebarGrouping,
+        SidebarIconButton,
+        StatusIndicator,
+        relativeTime;
+import 'package:baocode/sidebar/sidebar_attention.dart'
+    show
+        SidebarAttentionButton,
+        sidebarAttentionColdStartWindow,
+        sidebarAttentionMaxRecent,
+        sidebarAttentionPopoverKey;
+import 'package:baocode/chat/floating/floating_placement.dart';
+import 'package:baocode/chat/widgets/hover_builder.dart';
+import 'package:baocode/theme/svg_icons.dart' show SvgIcons;
 import 'package:baocode/workspace/pin_window_button.dart';
 import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:baocode/settings/pages/settings_dropdown.dart';
-import 'package:baocode/ide/ide_menu.dart' show IdeMenuAction;
+import 'package:baocode/ide/ide_menu.dart'
+    show IdeMenuAction, IdeMenuSeparator, showIdeMenu;
 import 'package:baocode/theme/material_file_icons.dart'
     show FileIcon, FolderIcon;
 import 'package:baocode/ide/ide_code_editor.dart' show IdeCodeEditor;
@@ -98,12 +127,16 @@ import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/sidebar/sidebar_times.dart';
 
 import 'client.dart';
+import 'notifications.dart';
+import 'remote_file_links.dart';
 import 'screen.dart';
 import 'updates.dart';
 
 import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 
 part 'chat.dart';
+part 'background_tasks.dart';
+part 'sidebar.dart';
 part 'choices.dart';
 part 'inline_edit.dart';
 part 'remote_panel.dart';
@@ -120,6 +153,10 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     if (Platform.isWindows) WindowControls.handleWindowEvents();
+    if (Platform.isMacOS && kReleaseMode) {
+      await WindowControls.channelFor(0)
+          .invokeMethod<void>('waitForPreviousInstance');
+    }
     final themes = WorkbenchThemeService.instance;
     final store = await LinkStore.load(await getApplicationSupportDirectory());
     await loadAppearance(store);
@@ -341,9 +378,26 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   void updateChanged() {
     final updates = c.updates;
     final release = updates.release;
-    if (!mounted ||
-        release == null ||
-        notifiedVersion == release.tag ||
+    if (!mounted || release == null) return;
+    final failure = switch (updates.status) {
+      UpdateStatus.installFailed => ui('安装未完成，请到设置中重试或手动安装。'),
+      UpdateStatus.readOnlyInstall => ui(
+        '当前位置不可写，请将 BaoClient 移到可写目录，重新打开后再更新。',
+      ),
+      UpdateStatus.corrupt => ui('安装包已丢失或校验失败，请重新检查更新。'),
+      _ => null,
+    };
+    if (failure != null) {
+      notices.notify(
+        IdeSeverity.error,
+        failure,
+        primary: [
+          IdeNotificationAction(ui('查看'), () => openSettings(_Section.updates)),
+        ],
+      );
+      return;
+    }
+    if (notifiedVersion == release.tag ||
         !const {
           UpdateStatus.ready,
           UpdateStatus.unsupported,
@@ -358,7 +412,16 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     notices.notify(
       IdeSeverity.info,
       'BaoClient ${release.version} · $label',
+      sticky: updates.canInstall,
       primary: [
+        if (updates.canInstall)
+          IdeNotificationAction(ui('安装并重启'), () {
+            if (updates.release?.tag == release.tag && updates.canInstall) {
+              unawaited(updates.installAndRestart());
+            } else {
+              openSettings(_Section.updates);
+            }
+          }),
         IdeNotificationAction(ui('查看'), () => openSettings(_Section.updates)),
       ],
     );
@@ -374,6 +437,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(themeKeys);
     life = AppLifecycleListener(onResume: c.resume);
     WidgetsBinding.instance.addObserver(this);
+    attention = ClientNotifications(c, ChannelAttentionHost.instance, select);
     c.addListener(changed);
     c.updates.addListener(updateChanged);
     c.store.preferences.addListener(preferencesChanged);
@@ -384,7 +448,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     }
   }
 
-  LinkState? previous;
+  late final ClientNotifications attention;
   void changed() {
     if (!mounted) return;
     if (!c.online) pendingSearch = null;
@@ -401,69 +465,16 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       invite.clear();
       scaffold.currentState?.closeDrawer();
     }
-    final current = c.state;
-    if (c.store.notifyBots &&
-        c.online &&
-        wasOnline &&
-        current != null &&
-        previous != null &&
-        current != previous) {
-      final counts = {
-        for (final b in previous!.bots) 'b${b.id}': b.unread,
-        for (final g in previous!.groups) 'g${g.id}': g.unread,
-      };
-      for (final (id, n, name) in [
-        for (final b in current.bots) ('b${b.id}', b.unread, b.name),
-        for (final g in current.groups) ('g${g.id}', g.unread, g.name),
-      ]) {
-        if (n > (counts[id] ?? n)) {
-          toast(
-            c.store.privateNotifications
-                ? ui('收到新消息')
-                : '$name · ${ui('收到新消息')}',
-          );
-        }
-      }
-    }
-    if (c.online &&
-        wasOnline &&
-        current != null &&
-        previous != null &&
-        current != previous) {
-      final old = {for (final s in previous!.sessions) s.id: s.status};
-      for (final session in current.sessions) {
-        final before = old[session.id];
-        if (before == null || before == session.status) continue;
-        if ((c.store.notifyInput &&
-                session.status == LinkSessionStatus.needsInput) ||
-            (c.store.notifyDone &&
-                session.status == LinkSessionStatus.idle &&
-                before == LinkSessionStatus.running)) {
-          final message = session.status == LinkSessionStatus.needsInput
-              ? ui('等待处理')
-              : ui('运行结束');
-          final device = c.device;
-          notices.notify(
-            IdeSeverity.info,
-            c.store.privateNotifications
-                ? message
-                : '$message · ${session.title}',
-            primary: [
-              IdeNotificationAction(ui('查看'), () {
-                if (mounted &&
-                    c.online &&
-                    device == c.device &&
-                    c.state!.sessions.any((s) => s.id == session.id)) {
-                  select(() => c.open(session.id, session.project));
-                }
-              }),
-            ],
-          );
-          break;
-        }
-      }
-    }
-    previous = current;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    attention.update(
+      viewingChat:
+          wasOnline &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+          !devices &&
+          !skills &&
+          !searching &&
+          ModalRoute.isCurrentOf(context) == true,
+    );
     wasOnline = c.online;
     setState(() {});
   }
@@ -527,6 +538,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   @override
   void dispose() {
     c.removeListener(changed);
+    attention.dispose();
     c.updates.removeListener(updateChanged);
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(themeKeys);
@@ -571,10 +583,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   String? previewPath;
   int previewRevision = 0;
   String filter = '全部';
+  SidebarGrouping grouping = SidebarGrouping.project;
   String? panelName;
 
   String? dockKey;
-  double sidebarWidth = 254;
+  double sidebarWidth = 260;
   String? contextKey;
   Widget usageMeter(ContextUsage usage) => ContextMeter(
     usage: usage,
@@ -770,7 +783,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     setState(() {
       filter = '全部';
       skills = false;
-      folded.remove(project);
+      folded.remove(switch (grouping) {
+        SidebarGrouping.project => 'project-$project',
+        SidebarGrouping.time => 'today',
+        SidebarGrouping.status => 'idle',
+      });
       panelName = null;
     });
     select(() => c.draft(project));
@@ -1263,6 +1280,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                           toggleContext,
                                                       onProject: startProject,
                                                       onFiles: () => side('文件'),
+                                                      onOpenFile: (path) =>
+                                                          side(
+                                                            '文件',
+                                                            path: path,
+                                                          ),
                                                     ),
                                             ),
                                             if (project != null &&
@@ -1580,30 +1602,16 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       ),
     ),
   );
-  String ago(DateTime time) {
-    final diff = DateTime.now().difference(time);
-    if (diff.inMinutes < 1) return ui('刚刚');
-    if (diff.inHours < 1) {
-      return '${diff.inMinutes}${clientEnglish ? "m" : "分"}';
-    }
-    if (diff.inDays < 1) return '${diff.inHours}${clientEnglish ? "h" : "时"}';
-    return '${diff.inDays}${clientEnglish ? "d" : "天"}';
-  }
-
   Widget projects() {
     final state = c.state!;
-    final groups = <String, List<SessionSummary>>{};
-    for (final s in state.sessions) {
-      if (filter == '运行中' && s.status != LinkSessionStatus.running ||
-          filter == '待处理' && s.status != LinkSessionStatus.needsInput ||
-          filter == '已置顶' && !s.pinned) {
-        continue;
-      }
-      (groups[s.project] ??= []).add(s);
-    }
-    final projects = [...state.projects]
-      ..sort((a, b) => (b.pinned == true ? 1 : 0) - (a.pinned == true ? 1 : 0));
-    Widget header(ProjectInfo p) => menu(
+    final l10n = AppLocalizations.of(context)!;
+    final projects = {for (final p in state.projects) p.id: p};
+    final groups = _sidebarGroups(c, grouping, filter, l10n);
+    final collapsible = {
+      for (final g in groups)
+        if (g.project == null || projects.length > 1) g.id,
+    };
+    List<SidebarMenuItem> projectMenu(ProjectInfo p) => menuItems(
       {
         'new': ui('新对话'),
         'pin': p.pinned == true ? ui('取消置顶') : ui('置顶项目'),
@@ -1625,152 +1633,38 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           if (c.project == p.id) c.leave();
         }
       },
-      key: ValueKey('project-${p.id}'),
-      row: (popup) => Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: IdeListRow(
-          height: 26,
-          tooltip: p.path,
-          onTap: () => setState(() {
-            if (!folded.add(p.id)) folded.remove(p.id);
-          }),
-          builder: (_, hover) => Row(
-            children: [
-              const SizedBox(width: 5),
-              if (hover || folded.contains(p.id))
-                Icon(
-                  folded.contains(p.id)
-                      ? Codicons.chevronRight
-                      : Codicons.chevronDown,
-                  size: 13,
-                  color: AppColors.textMuted,
-                )
-              else
-                const SizedBox(width: 2),
-              Icon(
-                p.pinned == true ? Codicons.pin : Codicons.folder,
-                size: 14,
-                color: AppColors.textMuted,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  p.name,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.text,
-                  ),
-                ),
-              ),
-              if (hover || popup.isOpen) ...[
-                tool(Codicons.add, ui('新对话'), () => startProject(p.id)),
-                more(popup),
-              ] else
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Text(
-                    '${groups[p.id]?.length ?? 0}',
-                    style: TextStyle(fontSize: 11, color: AppColors.textFaint),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
     );
-    Widget thread(ProjectInfo p, SessionSummary s) => menu(
-      {
-        'rename': ui('重命名'),
-        'pin': s.pinned ? ui('取消置顶') : ui('置顶'),
-        'archive': ui('归档'),
-        'delete': ui('删除'),
-      },
-      (a) async {
-        final params = <String, dynamic>{'session': s.id};
-        if (a == 'rename') {
-          final text = await ask(context, ui('重命名'), s.title);
-          if (text == null || text.trim().isEmpty) return;
-          params['title'] = text;
-        }
-        if (a == 'pin') params['pinned'] = !s.pinned;
-        if (!mounted) return;
-        if ((a == 'archive' || a == 'delete') &&
-            !await confirm(
-              context,
-              a == 'archive' ? ui('归档对话') : ui('永久删除对话'),
-              s.title,
-              ui('确认'),
-            )) {
-          return;
-        }
-        await c.call(a, params);
-        if ((a == 'archive' || a == 'delete') && c.session == s.id) {
-          c.leave();
-        }
-      },
-      key: ValueKey('session-${s.id}'),
-      row: (popup) => IdeListRow(
-        tooltip: s.title,
-        selected: !skills && c.session == s.id,
-        keepSelectionActive: true,
-        onTap: () => select(() => c.open(s.id, p.id)),
-        builder: (_, hover) {
-          final active = !skills && c.session == s.id;
-          final unread = c.isUnread(s);
-          return Row(
-            children: [
-              SizedBox(
-                width: 28,
-                child: s.status == LinkSessionStatus.running
-                    ? const Center(child: PixelLoader.agent(size: 12))
-                    : s.status == LinkSessionStatus.needsInput
-                    ? Icon(Codicons.bell, size: 13, color: AppColors.accent)
-                    : s.pinned
-                    ? const Icon(Codicons.pin, size: 12)
-                    : unread
-                    ? Icon(
-                        Codicons.circleFilled,
-                        key: ValueKey('unread-${s.id}'),
-                        size: 11,
-                        color: AppColors.accent,
-                      )
-                    : null,
-              ),
-              Expanded(
-                child: Text(
-                  s.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: active || hover || unread
-                        ? AppColors.text
-                        : IdeListColors.foreground,
-                  ),
-                ),
-              ),
-              if (hover || popup.isOpen)
-                more(popup)
-              else if (SidebarTimes.shown.value)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 7),
-                  child: Text(
-                    ago(s.updatedAt),
-                    style: TextStyle(fontSize: 11, color: AppColors.textFaint),
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
-    );
+    Future<void> sessionAction(SessionSummary s, String a) async {
+      final params = <String, dynamic>{'session': s.id};
+      if (a == 'rename') {
+        final text = await ask(context, ui('重命名'), s.title);
+        if (text == null || text.trim().isEmpty) return;
+        params['title'] = text;
+      }
+      if (a == 'pin') params['pinned'] = !s.pinned;
+      if (!mounted) return;
+      if ((a == 'archive' || a == 'delete') &&
+          !await confirm(
+            context,
+            a == 'archive' ? ui('归档对话') : ui('永久删除对话'),
+            s.title,
+            ui('确认'),
+          )) {
+        return;
+      }
+      await c.call(a, params);
+      if ((a == 'archive' || a == 'delete') && c.session == s.id) {
+        c.leave();
+      }
+    }
+
+    void openSession(SessionSummary s) => select(() => c.open(s.id, s.project));
+    final expand = collapsible.every(folded.contains);
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-          child: Sidebar.newChatButton(newChat),
+          padding: const EdgeInsets.fromLTRB(8, AppMetrics.contentInset, 8, 6),
+          child: _NewChatButton(onTap: newChat),
         ),
         Sidebar.navigation(
           Codicons.folderOpened,
@@ -1792,72 +1686,46 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           selected: skills,
         ),
         Sidebar.navigation(Codicons.deviceDesktop, ui('远程屏幕'), screen),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(10, 8, 10, 3),
-          child: Divider(),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          child: Row(
-            children: [
-              menu(
-                {
-                  for (final key in ['全部', '运行中', '待处理', '已置顶']) key: ui(key),
-                },
-                (v) async => setState(() => filter = v),
-                checked: filter,
-                trigger: Row(
-                  children: [
-                    Text(
-                      filter == '全部' ? ui('智能体') : ui(filter),
-                      style: TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                    const Icon(Codicons.chevronDown, size: 12),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      ui('按项目'),
-                      style: TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              tool(
-                Codicons.collapseAll,
-                ui('展开或折叠全部'),
-                () => setState(() {
-                  if (folded.isEmpty) {
-                    folded.addAll(projects.map((p) => p.id));
+        const SizedBox(height: 4),
+        _agentsBar(
+          context,
+          c,
+          grouping,
+          filter,
+          openSession,
+          onGroup: (value) => setState(() => grouping = value),
+          onFilter: (value) => setState(() => filter = value),
+          expand: expand,
+          toggleAll: collapsible.length < 2
+              ? null
+              : () => setState(() {
+                  if (expand) {
+                    folded.removeAll(collapsible);
                   } else {
-                    folded.clear();
+                    folded.addAll(collapsible);
                   }
                 }),
-              ),
-            ],
-          ),
         ),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.only(bottom: 12),
             children: [
-              for (final p in projects)
-                if (filter == '全部' || groups.containsKey(p.id)) ...[
-                  header(p),
-                  if (c.project == p.id &&
-                      c.session != null &&
-                      c.summary == null)
+              for (final g in groups) ...[
+                _groupHeader(
+                  c,
+                  g,
+                  projectMenu,
+                  startProject,
+                  collapsed:
+                      collapsible.contains(g.id) && folded.contains(g.id),
+                  onToggle: !collapsible.contains(g.id)
+                      ? null
+                      : () => setState(() {
+                          if (!folded.add(g.id)) folded.remove(g.id);
+                        }),
+                ),
+                if (!collapsible.contains(g.id) || !folded.contains(g.id)) ...[
+                  if (g.draft)
                     IdeListRow(
                       selected: true,
                       keepSelectionActive: true,
@@ -1865,16 +1733,28 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                         padding: const EdgeInsets.only(left: 28, right: 6),
                         child: Row(
                           children: [
-                            Expanded(child: Text(ui('新对话'), style: small)),
-                            Text(ui('刚刚'), style: small),
+                            Expanded(
+                              child: Text(l10n.sidebarNewAgent, style: small),
+                            ),
+                            Text(l10n.sidebarTimeNow, style: small),
                           ],
                         ),
                       ),
                     ),
-                  if (!folded.contains(p.id))
-                    for (final s in groups[p.id] ?? <SessionSummary>[])
-                      thread(p, s),
+                  for (final s in g.sessions)
+                    _sessionRow(
+                      c,
+                      s,
+                      l10n,
+                      projectName: g.project == null
+                          ? projects[s.project]?.name
+                          : null,
+                      selected: !skills && c.session == s.id,
+                      onOpen: () => openSession(s),
+                      onAction: (value) => sessionAction(s, value),
+                    ),
                 ],
+              ],
               const SizedBox(height: 10),
               const Divider(),
               menu(

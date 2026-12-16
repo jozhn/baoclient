@@ -4,6 +4,9 @@ import 'package:bao_link/bao_link.dart';
 import 'package:baoclient/client.dart';
 import 'package:baoclient/main.dart';
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_feed.dart' show SubagentFeed;
+import 'package:baocode/kernel/kernel_types.dart'
+    show KernelTask, KernelTaskKind;
 import 'package:flutter_test/flutter_test.dart';
 
 class _Host extends Controller {
@@ -18,12 +21,15 @@ class _Host extends Controller {
 
   int requests = 0;
   int? promptPage;
+  Json? earlierAgent;
 
   @override
   Future<void> history() async {
     requests++;
     items = [
-      if (requests == promptPage)
+      if (earlierAgent case final agent?)
+        agent
+      else if (requests == promptPage)
         {
           't': 'user',
           'text': 'Prompt',
@@ -60,6 +66,71 @@ void main() {
       c.dispose();
     });
   }
+  testWidgets('a background task finds nested history in an earlier page', (
+    tester,
+  ) async {
+    final c = _Host()
+      ..items = []
+      ..earlierAgent = {
+        't': 'agent',
+        'id': 'outer',
+        'description': 'First task',
+        'children': [
+          {
+            't': 'agent',
+            'id': 'inner',
+            'description': 'Nested task',
+            'prompt': 'Inspect code',
+          },
+        ],
+      }
+      ..update = LinkSessionUpdate.fromJson({
+        'session': 'test',
+        'live': false,
+        'tasks': [
+          {
+            'id': 't1',
+            'kind': 'agent',
+            'toolUseId': 'inner',
+            'status': 'running',
+          },
+          {
+            'id': 't2',
+            'kind': 'agent',
+            'toolUseId': 'outer',
+            'status': 'running',
+            'stoppable': false,
+          },
+        ],
+      });
+    final feed = RemoteFeed(c)..sync();
+    c.addListener(feed.sync);
+    final match = await feed.findEarlierAgent(
+      KernelTask(
+        id: 't1',
+        kind: KernelTaskKind.agent,
+        description: 'Nested task',
+        status: CommandStatus.running,
+        startedAt: DateTime.now(),
+        toolUseId: 'inner',
+      ),
+    );
+    expect(c.requests, 1);
+    expect(match!.path, ['outer', 'inner']);
+    final nested = SubagentFeed(feed, match.path);
+    expect((nested.itemAt(0) as UserMessageItem).text, 'Inspect code');
+    expect(nested.isStreaming, isTrue);
+    expect(feed.stopOf('inner'), isNotNull);
+    expect(feed.stopOf('outer'), isNull);
+    c.items = [];
+    c.notifyListeners();
+    expect(nested.agent, isNull);
+    nested.dispose();
+    c.removeListener(feed.sync);
+    feed.dispose();
+    c.dispose();
+  });
+
   testWidgets('switching conversations cancels pending prefetch', (
     tester,
   ) async {

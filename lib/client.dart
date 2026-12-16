@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_link/bao_link_io.dart';
+import 'package:baocode/notifications/attention_settings.dart';
 import 'package:baocode/theme/workbench_theme.dart' show ColorThemeStorage;
 import 'package:baocode/settings/user_settings.dart' show UserSettings;
 import 'package:flutter/foundation.dart';
@@ -81,6 +82,9 @@ class LinkStore implements ColorThemeStorage {
   DateTime? lastChecked;
   bool discoverNearby = true;
   bool confirmScreen = false;
+  bool notificationsEnabled = true;
+  NotifyWhen notifyWhen = NotifyWhen.unfocused;
+  String notificationSound = NotificationSoundValue.microwave;
   bool notifyInput = true;
   bool notifyDone = true;
   bool notifyBots = true;
@@ -108,6 +112,10 @@ class LinkStore implements ColorThemeStorage {
     lastChecked = DateTime.tryParse('${prefs['lastChecked']}')?.toLocal();
     discoverNearby = prefs['discoverNearby'] != false;
     confirmScreen = prefs['confirmScreen'] == true;
+    final notifications = AttentionSettings.parse(prefs);
+    notificationsEnabled = notifications.enabled;
+    notifyWhen = notifications.when;
+    notificationSound = notifications.sound;
     notifyInput = prefs['notifyInput'] != false;
     notifyDone = prefs['notifyDone'] != false;
     notifyBots = prefs['notifyBots'] != false;
@@ -188,6 +196,9 @@ class LinkStore implements ColorThemeStorage {
           'lastChecked': ?lastChecked?.toUtc().toIso8601String(),
           'discoverNearby': discoverNearby,
           'confirmScreen': confirmScreen,
+          AttentionSettings.enabledKey: notificationsEnabled,
+          AttentionSettings.whenKey: notifyWhen.name,
+          AttentionSettings.soundKey: notificationSound,
           'notifyInput': notifyInput,
           'notifyDone': notifyDone,
           'notifyBots': notifyBots,
@@ -202,6 +213,13 @@ class LinkStore implements ColorThemeStorage {
   }
 }
 
+class ChatDraft {
+  String text = '';
+  final images = <Json>[];
+  // After editing a queued message, resend before the first surviving successor.
+  List<String> beforeIds = const [];
+}
+
 class Controller extends ChangeNotifier {
   Controller(this.store, {Bind? bind})
     : bind =
@@ -213,6 +231,10 @@ class Controller extends ChangeNotifier {
     Directory('${store.file.parent.path}/updates'),
     mode: store.updateMode,
     useMirror: true,
+    installer: kReleaseMode ? desktopInstaller : null,
+    portableLinux:
+        Platform.isLinux &&
+        Platform.resolvedExecutable != '/opt/baoclient/BaoClient',
     lastChecked: store.lastChecked,
     onChecked: (time) {
       store.lastChecked = time;
@@ -263,7 +285,7 @@ class Controller extends ChangeNotifier {
   bool earlier = false;
   int prepended = 0;
   int _selection = 0;
-  final drafts = <String, String>{};
+  final drafts = <String, ChatDraft>{};
   LinkPeer get peer {
     if (!online || _peer == null) throw const LinkClosedException();
     return _peer!;
@@ -288,10 +310,22 @@ class Controller extends ChangeNotifier {
         !isUnread(current)) {
       return;
     }
+    _markSeen(host, [current]);
+  }
+
+  void markAllViewed() {
+    final host = device;
+    if (!online || host == null || state == null) return;
+    _markSeen(host, state!.sessions.where(isUnread));
+  }
+
+  void _markSeen(String host, Iterable<SessionSummary> sessions) {
     final seen = store.seen[host] ??= {};
-    seen.remove(current.id);
-    seen[current.id] = current.updatedAt.millisecondsSinceEpoch;
-    if (seen.length > 1000) seen.remove(seen.keys.first);
+    for (final item in sessions) {
+      seen.remove(item.id);
+      seen[item.id] = item.updatedAt.millisecondsSinceEpoch;
+      if (seen.length > 1000) seen.remove(seen.keys.first);
+    }
     try {
       store.save();
     } on FileSystemException {
@@ -707,7 +741,7 @@ class Controller extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> send(
+  Future<String?> send(
     String text, {
     bool now = false,
     List<Json> images = const [],
@@ -733,6 +767,7 @@ class Controller extends ChangeNotifier {
     if (token == _selection && group == null && result['session'] != session) {
       await open(result['session'], project, botId: bot);
     }
+    return result['turn'] as String?;
   }
 
   @override

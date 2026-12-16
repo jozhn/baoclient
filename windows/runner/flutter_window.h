@@ -5,6 +5,7 @@
 #include <flutter/flutter_view_controller.h>
 
 #include <memory>
+#include <string>
 
 #include "win32_window.h"
 
@@ -23,11 +24,12 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
-  bool EnsureTray(HWND hwnd);
+  bool EnsureTray(HWND hwnd, bool refresh = false);
   void ShowTrayMenu(HWND hwnd);
   UINT taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
   bool tray_added_ = false;
   bool tray_v4_ = false;
+  std::string notified_id_;
   bool quitting_ = false;
   RECT screen_caption_{};
 

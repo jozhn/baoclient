@@ -3,12 +3,26 @@ import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:bao_link/bao_link.dart' show LinkIdentity;
+import 'package:baoclient/client.dart' show Controller, LinkStore;
+import 'package:baoclient/main.dart' show BaoApp;
 import 'package:baoclient/updates.dart';
+import 'package:baocode/theme/workbench_theme.dart' show WorkbenchThemeService;
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:baocode/update/update_signature.dart' show UpdateSignature;
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+class _UpdateController extends Controller {
+  _UpdateController(super.store, this.service);
+  final ClientUpdates service;
+
+  @override
+  ClientUpdates get updates => service;
+}
 
 class _CountingUpdates extends ClientUpdates {
   _CountingUpdates(super.directory) : super(mode: UpdateMode.automatic);
@@ -52,7 +66,9 @@ void main() {
   late List<Object> data;
   late String payload;
   late ClientUpdates updates;
+  late List<File> installs;
   setUp(() {
+    installs = [];
     dir = Directory.systemTemp.createTempSync('bao-updates-');
     requests = [];
     data = [release()];
@@ -60,6 +76,7 @@ void main() {
     updates = ClientUpdates(
       dir,
       mode: UpdateMode.automatic,
+      installer: (file) async => installs.add(file),
       version: '0.1.0',
       abi: Abi.windowsX64,
       clientFactory: () => MockClient((request) async {
@@ -209,6 +226,92 @@ void main() {
     }
   });
 
+  test('macOS prefers the app ZIP, Linux keeps the current install type', () {
+    final item = release();
+    final assets = item['assets'] as List;
+    for (final suffix in [
+      'macos-universal.dmg',
+      'macos-x64.zip',
+      'macos-universal.zip',
+      'linux-amd64.deb',
+      'linux-amd64.tar.gz',
+      'linux-arm64.deb',
+      'linux-arm64.tar.gz',
+    ]) {
+      assets.addAll(release(file: 'BaoClient-0.2.0-$suffix')['assets'] as List);
+    }
+    for (final abi in [Abi.macosX64, Abi.macosArm64]) {
+      expect(
+        Release.latest([item], abi)!.installer!.name,
+        'BaoClient-0.2.0-macos-universal.zip',
+      );
+    }
+    for (final abi in [Abi.linuxX64, Abi.linuxArm64]) {
+      final arch = abi == Abi.linuxX64 ? 'amd64' : 'arm64';
+      expect(
+        Release.latest([item], abi)!.installer!.name,
+        'BaoClient-0.2.0-linux-$arch.deb',
+      );
+      expect(
+        Release.latest([item], abi, portableLinux: true)!.installer!.name,
+        'BaoClient-0.2.0-linux-$arch.tar.gz',
+      );
+    }
+  });
+
+  test('portable Linux uses the tarball on both the signed mirror and GitHub fallback', () async {
+    const archive = 'BaoClient-0.2.0-linux-arm64.tar.gz';
+    final item = release(file: 'BaoClient-0.2.0-linux-arm64.deb');
+    (item['assets'] as List).addAll(release(file: archive)['assets'] as List);
+    final metadata = jsonEncode([item]);
+    final service = ClientUpdates(
+      dir,
+      mode: UpdateMode.automatic,
+      version: '0.1.0',
+      useMirror: true,
+      publicKey: publicKey,
+      abi: Abi.linuxArm64,
+      portableLinux: true,
+      installer: (file) async => installs.add(file),
+      clientFactory: () => MockClient((request) async {
+        final uri = request.url;
+        requests.add(uri);
+        if (uri.path == '/latest.json') {
+          return http.Response(signed(metadata), 200);
+        }
+        if (uri.host == 'api.github.com') return http.Response(metadata, 200);
+        return http.Response(uri.host == updateHost ? 'corrupt' : payload, 200);
+      }),
+    );
+    addTearDown(service.dispose);
+    await service.check();
+    expect(service.status, UpdateStatus.ready);
+    expect(requests.where((uri) => uri.path.endsWith(archive)), hasLength(2));
+    await service.installAndRestart();
+    expect(installs.single.path, endsWith(archive));
+  });
+
+  test(
+    'a DMG-only release remains available for manual installation',
+    () async {
+      data = [release(file: 'BaoClient-0.2.0-macos-universal.dmg')];
+      final service = ClientUpdates(
+        dir,
+        mode: UpdateMode.automatic,
+        abi: Abi.macosX64,
+        version: '0.1.0',
+        installer: (file) async => installs.add(file),
+        clientFactory: updates.clientFactory,
+      );
+      addTearDown(service.dispose);
+      await service.check();
+      expect(service.status, UpdateStatus.ready);
+      expect(service.canInstall, isFalse);
+      await service.installAndRestart();
+      expect(installs, isEmpty);
+    },
+  );
+
   testWidgets('checks immediately and every 30 minutes until disabled', (
     tester,
   ) async {
@@ -226,6 +329,168 @@ void main() {
     service.setMode(UpdateMode.none);
     await tester.pump(const Duration(minutes: 30));
     expect(service.checks, 3);
+  });
+
+  for (final fromSettings in [false, true]) {
+    testWidgets(
+      'one click installs from ${fromSettings ? 'settings' : 'the notification'}',
+      (tester) async {
+        await tester.runAsync(WorkbenchThemeService.instance.initialize);
+        final launched = (await tester.runAsync(
+          () async => Completer<File>(),
+        ))!;
+        final service = ClientUpdates(
+          dir,
+          mode: UpdateMode.automatic,
+          version: '0.1.0',
+          abi: Abi.windowsX64,
+          clientFactory: updates.clientFactory,
+          installer: (file) async => launched.complete(file),
+        );
+        final controller = _UpdateController(
+          LinkStore(File('${dir.path}/devices.json'), LinkIdentity.generate()),
+          service,
+        );
+        await tester.pumpWidget(BaoApp(controller, discover: false));
+        await tester.pumpAndSettle();
+        await tester.runAsync(service.check);
+        await tester.pumpAndSettle();
+        expect(find.text('安装并重启'), findsOneWidget);
+        if (fromSettings) {
+          await tester.tap(find.text('查看'));
+          await tester.pumpAndSettle();
+          expect(find.text('检查更新'), findsOneWidget);
+        }
+        expect(launched.isCompleted, isFalse);
+        await tester.runAsync(() async {
+          await tester.tap(find.text('安装并重启'));
+          final file = await launched.future.timeout(
+            const Duration(seconds: 3),
+          );
+          expect(file.readAsBytesSync(), bytes);
+        });
+        await tester.pumpAndSettle();
+        expect(service.status, UpdateStatus.installing);
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+      },
+    );
+  }
+
+  testWidgets(
+    'macOS sends the verified ZIP to the native updater and permits cancellation',
+    (tester) async {
+      const channel = MethodChannel('baocode/window');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (calls.length == 1) throw PlatformException(code: 'cancelled');
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      const zip = 'BaoClient-0.2.0-macos-universal.zip';
+      data = [release(file: zip)];
+      final service = ClientUpdates(
+        dir,
+        mode: UpdateMode.automatic,
+        abi: Abi.macosArm64,
+        version: '0.1.0',
+        installer: installMacUpdate,
+        clientFactory: updates.clientFactory,
+      );
+      addTearDown(service.dispose);
+      await tester.runAsync(() async {
+        await service.check();
+        expect(calls, isEmpty);
+        await service.installAndRestart();
+        expect(service.status, UpdateStatus.ready);
+        expect(service.busy, isFalse);
+        await service.installAndRestart();
+      });
+      expect(calls, hasLength(2));
+      expect(calls.last.method, 'installUpdate');
+      expect(File(calls.last.arguments as String).readAsBytesSync(), bytes);
+      expect(service.status, UpdateStatus.installing);
+      expect(requests, hasLength(2));
+    },
+  );
+
+  test(
+    'read-only macOS installs keep the ZIP for manual installation',
+    () async {
+      const zip = 'BaoClient-0.2.0-macos-universal.zip';
+      data = [release(file: zip)];
+      final service = ClientUpdates(
+        dir,
+        mode: UpdateMode.automatic,
+        abi: Abi.macosX64,
+        version: '0.1.0',
+        installer: (_) async => throw PlatformException(code: 'read_only'),
+        clientFactory: updates.clientFactory,
+      );
+      addTearDown(service.dispose);
+      await service.check();
+      await service.installAndRestart();
+      expect(service.status, UpdateStatus.readOnlyInstall);
+      expect(service.canInstall, isFalse);
+      expect(service.busy, isFalse);
+      expect(File('${dir.path}/$zip').readAsBytesSync(), bytes);
+    },
+  );
+
+  test('only an explicit install starts the verified package, once', () async {
+    await updates.installAndRestart();
+    expect(installs, isEmpty);
+    data = [release(sums: true)];
+    await updates.check();
+    expect(updates.canInstall, isTrue);
+    expect(installs, isEmpty);
+    final first = updates.installAndRestart();
+    expect(updates.busy, isTrue);
+    await updates.installAndRestart();
+    await updates.check();
+    await first;
+    expect(updates.status, UpdateStatus.installing);
+    expect(installs.single.readAsBytesSync(), bytes);
+    expect(requests, hasLength(3));
+  });
+
+  test('a missing or changed file cannot be launched from the cache', () async {
+    final file = File('${dir.path}/$name');
+    await updates.check();
+    file.writeAsStringSync('installer'); // Same length, different hash.
+    await updates.installAndRestart();
+    expect(updates.status, UpdateStatus.corrupt);
+    await updates.check();
+    expect(updates.canInstall, isTrue);
+    file.deleteSync();
+    await updates.installAndRestart();
+    expect(updates.status, UpdateStatus.corrupt);
+    expect(installs, isEmpty);
+  });
+
+  test('a failed launch allows retry without another download', () async {
+    final service = ClientUpdates(
+      dir,
+      mode: UpdateMode.automatic,
+      version: '0.1.0',
+      abi: Abi.windowsX64,
+      installer: (file) async {
+        installs.add(file);
+        if (installs.length == 1) throw ProcessException(file.path, []);
+      },
+      clientFactory: updates.clientFactory,
+    );
+    addTearDown(service.dispose);
+    await service.check();
+    await service.installAndRestart();
+    expect(service.status, UpdateStatus.installFailed);
+    expect(service.busy, isFalse);
+    await service.installAndRestart();
+    expect(service.status, UpdateStatus.installing);
+    expect(installs, hasLength(2));
+    expect(requests, hasLength(2));
   });
 
   test('auto downloads once, verifies and reuses package', () async {

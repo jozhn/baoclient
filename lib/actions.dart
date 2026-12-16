@@ -5,6 +5,7 @@ IconData? menuIcon(String action) => switch (action) {
   'rename' || 'bot' || 'group' => Codicons.edit,
   'pin' => Codicons.pin,
   'copy' => Codicons.copy,
+  'save' => Codicons.desktopDownload,
   'archive' => Codicons.archive,
   'delete' || 'clear' => Codicons.trash,
   'hide' => Codicons.close,
@@ -17,6 +18,26 @@ IconData? menuIcon(String action) => switch (action) {
   _ => null,
 };
 
+List<SidebarMenuItem> menuItems(
+  Map<String, String> items,
+  Future<void> Function(String) onSelect, {
+  String? checked,
+}) => [
+  for (final e in items.entries) ...[
+    if (e.key != items.keys.first &&
+        (['hide', 'clear'].contains(e.key) ||
+            e.key == 'delete' && !items.containsKey('clear')))
+      const SidebarMenuItem.divider(),
+    SidebarMenuItem(
+      e.value,
+      icon: menuIcon(e.key),
+      checked: e.key == checked,
+      destructive: ['delete', 'clear'].contains(e.key),
+      onSelected: () => guard(() => onSelect(e.key)),
+    ),
+  ],
+];
+
 Widget menu(
   Map<String, String> items,
   Future<void> Function(String) onSelect, {
@@ -26,21 +47,7 @@ Widget menu(
   Key? key,
 }) => SidebarMenu(
   key: key,
-  items: () => [
-    for (final e in items.entries) ...[
-      if (e.key != items.keys.first &&
-          (['hide', 'clear'].contains(e.key) ||
-              e.key == 'delete' && !items.containsKey('clear')))
-        const SidebarMenuItem.divider(),
-      SidebarMenuItem(
-        e.value,
-        icon: menuIcon(e.key),
-        checked: e.key == checked,
-        destructive: ['delete', 'clear'].contains(e.key),
-        onSelected: () => guard(() => onSelect(e.key)),
-      ),
-    ],
-  ],
+  items: () => menuItems(items, onSelect, checked: checked),
   builder: (_, popup) => GestureDetector(
     behavior: HitTestBehavior.opaque,
     onSecondaryTapUp: (d) => popup.open(d.globalPosition),
@@ -278,8 +285,9 @@ Future<void> files(
 Future<void> download(Controller c, String path) async {
   final peer = c.peer;
   final project = c.project;
-  final target = await getSaveLocation(suggestedName: path.split('/').last);
-  if (target == null) return;
+  final name = paths.windows.basename(path);
+  final target = await getSaveLocation(suggestedName: name);
+  if (target == null || c.project != project || c.peer != peer) return;
   final response = await peer.fetch(LinkMethods.download, {
     'project': project,
     'path': path,
@@ -302,19 +310,35 @@ Future<void> download(Controller c, String path) async {
   }
 }
 
+Future<Json> _readPreview(Controller c, String path) async {
+  final extension = paths.posix.extension(path).toLowerCase();
+  // The host's image endpoint doesn't decode Windows icons. A non-streamed
+  // download is bounded by LinkLimits.download and leaves the original intact.
+  final method = switch (extension) {
+    '.ico' => LinkMethods.download,
+    '.png' || '.gif' || '.webp' || '.jpg' || '.jpeg' => LinkMethods.image,
+    _ => LinkMethods.read,
+  };
+  final data = await c.call(method, {'project': c.project, 'path': path});
+  if (data['data'] case final String encoded) {
+    final bytes = base64Decode(encoded);
+    if (extension == '.ico') {
+      final icon = img.IcoDecoder(maxPixels: 1024 * 1024)
+          .decode(bytes, frame: 0);
+      if (icon != null) data['picture'] = img.encodePng(icon);
+    } else {
+      data['picture'] = bytes;
+    }
+  }
+  return data;
+}
+
 Future<void> preview(BuildContext context, Controller c, String path) async {
-  final picture = RegExp(
-    r'\.(png|gif|webp|jpe?g)$',
-    caseSensitive: false,
-  ).hasMatch(path);
-  final data = await c.call(picture ? LinkMethods.image : LinkMethods.read, {
-    'project': c.project,
-    'path': path,
-  });
+  final data = await _readPreview(c, path);
   if (!context.mounted) return;
   Widget body;
-  if (data['data'] case final String bytes) {
-    body = InteractiveViewer(child: Image.memory(base64Decode(bytes)));
+  if (data['picture'] case final Uint8List bytes) {
+    body = InteractiveViewer(child: Image.memory(bytes));
   } else if (data['text'] case final String text) {
     final original = data['original'];
     bool compare = original is String;

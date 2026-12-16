@@ -7,9 +7,14 @@ import 'dart:typed_data';
 import 'package:baocode/update/update_settings.dart';
 import 'package:baocode/update/update_signature.dart' show UpdateSignature;
 import 'package:baocode/update/version.dart' show AppVersion;
+import 'package:baocode/workspace/window_controls.dart' show WindowControls;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+
+import 'linux_update.dart';
 
 export 'package:baocode/update/update_settings.dart' show UpdateMode;
 
@@ -28,6 +33,9 @@ enum UpdateStatus {
   unsupported,
   downloading,
   ready,
+  installing,
+  installFailed,
+  readOnlyInstall,
   failed,
   rateLimited,
   unverified,
@@ -61,16 +69,23 @@ class Release {
 
   // Use the exact names produced by tool/package_*. Never derive a local
   // path or download origin from an arbitrary asset URL.
-  static List<String> packages(AppVersion version, Abi abi) {
+  static List<String> packages(
+    AppVersion version,
+    Abi abi, {
+    bool portableLinux = false,
+  }) {
     final prefix = 'BaoClient-$version-';
+    final linuxFormat = portableLinux ? 'tar.gz' : 'deb';
     return switch (abi) {
       Abi.windowsX64 => ['${prefix}windows-x64-setup.exe'],
       Abi.windowsArm64 => ['${prefix}windows-arm64-setup.exe'],
-      Abi.linuxX64 => ['${prefix}linux-amd64.deb'],
-      Abi.linuxArm64 => ['${prefix}linux-arm64.deb'],
+      Abi.linuxX64 => ['${prefix}linux-amd64.$linuxFormat'],
+      Abi.linuxArm64 => ['${prefix}linux-arm64.$linuxFormat'],
       Abi.macosArm64 || Abi.macosX64 => [
-        '${prefix}macos-universal.dmg',
-        '${prefix}macos-${abi == Abi.macosArm64 ? 'arm64' : 'x64'}.dmg',
+        for (final format in ['zip', 'dmg']) ...[
+          '${prefix}macos-universal.$format',
+          '${prefix}macos-${abi == Abi.macosArm64 ? 'arm64' : 'x64'}.$format',
+        ],
       ],
       _ => [],
     };
@@ -80,6 +95,7 @@ class Release {
     List<dynamic> items,
     Abi abi, {
     bool fromMirror = false,
+    bool portableLinux = false,
   }) {
     Release? newest;
     for (final item in items.whereType<Map>()) {
@@ -95,7 +111,11 @@ class Release {
         for (final asset in (item['assets'] as List).whereType<Map>())
           if (asset['state'] == 'uploaded') asset['name']: asset,
       };
-      final name = packages(version, abi).where(assets.containsKey).firstOrNull;
+      final name = packages(
+        version,
+        abi,
+        portableLinux: portableLinux,
+      ).where(assets.containsKey).firstOrNull;
       final size = assets[name]?['size'];
       final digest = assets[name]?['digest'];
       newest = Release._(
@@ -113,12 +133,48 @@ class Release {
   }
 }
 
+Future<void> Function(File)? get desktopInstaller {
+  if (Platform.isWindows) return installWindowsUpdate;
+  if (Platform.isLinux) return installLinuxUpdate;
+  if (Platform.isMacOS) return installMacUpdate;
+  return null;
+}
+
+Future<void> installMacUpdate(File package) =>
+    WindowControls.channelFor(0)
+        .invokeMethod<void>('installUpdate', package.absolute.path);
+
+Future<void> installWindowsUpdate(File package) async {
+  final target = File(Platform.resolvedExecutable).parent;
+  final portable = !await File(p.join(target.path, 'unins000.exe')).exists();
+  await Process.start(
+    package.absolute.path,
+    [
+      '/SILENT',
+      '/SUPPRESSMSGBOXES',
+      '/NORESTART',
+      '/NOCLOSEAPPLICATIONS',
+      '/NORESTARTAPPLICATIONS',
+      '/DIR=${target.path}',
+      '/LOG=${p.join(package.parent.path, 'install.log')}',
+      '/WAITPID=$pid',
+      '/RELAUNCH=1',
+      if (portable) '/PORTABLE=1',
+    ],
+    workingDirectory: package.parent.path,
+    mode: ProcessStartMode.detached,
+  );
+  await WindowControls.windowCommand('quit');
+}
+
 class ClientUpdates extends ChangeNotifier {
   ClientUpdates(
     this.directory, {
     required this.mode,
     this.lastChecked,
     this.onChecked,
+    this.installer,
+    this.portableLinux = false,
     this.version = appVersion,
     this.clientFactory = http.Client.new,
     this.useMirror = false,
@@ -128,11 +184,14 @@ class ClientUpdates extends ChangeNotifier {
 
   final Directory directory;
   final Abi abi;
+  final bool portableLinux;
   final String version;
   final bool useMirror;
   final String publicKey;
   final http.Client Function() clientFactory;
   final void Function(DateTime)? onChecked;
+  final Future<void> Function(File)? installer;
+  String? _expectedHash;
   DateTime? lastChecked;
   UpdateMode mode;
   UpdateStatus status = UpdateStatus.idle;
@@ -142,7 +201,40 @@ class ClientUpdates extends ChangeNotifier {
   http.Client? _active;
   static const timeout = Duration(seconds: 30);
 
-  bool get busy => _active != null;
+  bool get busy => _active != null || status == UpdateStatus.installing;
+
+  bool get canInstall =>
+      installer != null &&
+      (status == UpdateStatus.ready || status == UpdateStatus.installFailed) &&
+      release?.installer?.name.endsWith('.dmg') == false;
+
+  Future<void> installAndRestart() async {
+    if (!canInstall) return;
+    final package = release!.installer!;
+    final file = File(p.join(directory.path, package.name));
+    _set(UpdateStatus.installing);
+    // A downloaded installer may have sat in the cache for days.
+    try {
+      if (!await _verified(file, package.size, _expectedHash!)) {
+        _set(UpdateStatus.corrupt);
+        return;
+      }
+    } on FileSystemException {
+      _set(UpdateStatus.corrupt);
+      return;
+    }
+    try {
+      await installer!(file);
+    } on PlatformException catch (error) {
+      _set(switch (error.code) {
+        'cancelled' => UpdateStatus.ready,
+        'read_only' => UpdateStatus.readOnlyInstall,
+        _ => UpdateStatus.installFailed,
+      });
+    } catch (_) {
+      _set(UpdateStatus.installFailed);
+    }
+  }
 
   void start() {
     if (mode != UpdateMode.automatic || _timer != null) return;
@@ -154,7 +246,7 @@ class ClientUpdates extends ChangeNotifier {
     if (mode == value) return;
     mode = value;
     _cancel();
-    if (status != UpdateStatus.ready) {
+    if (status != UpdateStatus.ready && status != UpdateStatus.installing) {
       status =
           value == UpdateMode.manual &&
               (status == UpdateStatus.available ||
@@ -212,7 +304,12 @@ class ClientUpdates extends ChangeNotifier {
     }
     final items = jsonDecode(payload) as List;
     if (items.length != 1) return null;
-    return Release.latest(items, abi, fromMirror: true);
+    return Release.latest(
+      items,
+      abi,
+      fromMirror: true,
+      portableLinux: portableLinux,
+    );
   }
 
   Future<Release?> _githubLatest(http.Client client) async {
@@ -222,7 +319,11 @@ class ClientUpdates extends ChangeNotifier {
         'per_page': '30',
       }),
     );
-    return Release.latest(jsonDecode(data) as List, abi);
+    return Release.latest(
+      jsonDecode(data) as List,
+      abi,
+      portableLinux: portableLinux,
+    );
   }
 
   Future<void> check() => _run((client) async {
@@ -347,17 +448,20 @@ class ClientUpdates extends ChangeNotifier {
     throw UpdateStatus.unverified;
   }
 
+  static Future<bool> _verified(File file, int size, String expected) async =>
+      await file.length() == size &&
+      (await sha256.bind(file.openRead()).first).toString() == expected;
+
   Future<UpdateStatus> _download(http.Client client, Release release) async {
     final package = release.installer!;
     percent = 0;
     _set(UpdateStatus.downloading);
     final expected = await _hash(client, release);
     _ensureActive(client);
+    _expectedHash = expected;
     await directory.create(recursive: true);
-    final file = File('${directory.path}/${package.name}');
-    Future<bool> verified(File f) async =>
-        await f.length() == package.size &&
-        (await sha256.bind(f.openRead()).first).toString() == expected;
+    final file = File(p.join(directory.path, package.name));
+    Future<bool> verified(File f) => _verified(f, package.size, expected);
 
     if (await file.exists() && await verified(file)) return UpdateStatus.ready;
     if (release.fromMirror) {

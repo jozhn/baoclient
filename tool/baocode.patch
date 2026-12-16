@@ -1,8 +1,84 @@
+diff --git a/lib/chat/side_panel/file_link_menu.dart b/lib/chat/side_panel/file_link_menu.dart
+--- a/lib/chat/side_panel/file_link_menu.dart
++++ b/lib/chat/side_panel/file_link_menu.dart
+@@ -36,6 +36,7 @@
+     this.inPanel = false,
+     this.onOpenInIde,
+     this.onPreview,
++    this.onSaveAs,
+     this.onCopyImage,
+     this.opener,
+   });
+@@ -43,2 +44,3 @@
+   final VoidCallback? onPreview;
++  final VoidCallback? onSaveAs;
+   final VoidCallback? onCopyImage;
+@@ -113,5 +115,7 @@
+           if (onOpenInIde case final open?)
+             IdeMenuAction(l10n.sidePanelOpenInIde, onSelected: open),
++          if (onSaveAs case final save?)
++            IdeMenuAction(l10n.cmdSaveAs, onSelected: save),
+         ],
+         [
+           if (onCopyImage case final copy?)
+diff --git a/lib/chat/widgets/markdown_view.dart b/lib/chat/widgets/markdown_view.dart
+--- a/lib/chat/widgets/markdown_view.dart
++++ b/lib/chat/widgets/markdown_view.dart
+@@ -35,3 +35,18 @@
++/// A client can handle file references without enabling local file access.
++class MarkdownFileLinks extends InheritedWidget {
++  const MarkdownFileLinks({
++    super.key,
++    required this.recognize,
++    required super.child,
++  });
++
++  final FileLinkMenu? Function(String text, {required bool code}) recognize;
++
++  @override
++  bool updateShouldNotify(MarkdownFileLinks oldWidget) =>
++      recognize != oldWidget.recognize;
++}
++
+ /// GitHub-flavored markdown as plain widgets (so a surrounding
+ /// `SelectionArea` selects and copies it): headings, paragraphs, lists
+ /// (and task lists), code blocks, quotes, tables, rules, and inline
+@@ -327,5 +342,31 @@
+     final style = widget.style;
+     final baseStyle = MarkdownView.baseStyle;
++    final links = context.dependOnInheritedWidgetOfExactType<MarkdownFileLinks>();
++    if (links != null) {
++      final menus = <(String?, bool), FileLinkMenu?>{};
++      FileLinkMenu? menu(String? text, bool code) => menus.putIfAbsent(
++        (text, code), () => links.recognize(text ?? '', code: code),
++      );
++      FileLinkRecognizer? file(String? text, bool code) {
++        final item = menu(text, code);
++        return item == null ? null : (FileLinkRecognizer(item)..onTap = item.onOpen);
++      }
++      Widget? icon(String? text, bool code) {
++        final path = menu(text, code)?.path;
++        return path == null ? null : FileIcon(path, size: _fileIconSize);
++      }
++
++      return MarkdownBlocks(
++        nodes: nodes,
++        style: style ?? baseStyle,
++        options: MarkdownOptions(
++          link: (href) => _linkRecognizer(href) ?? file(href, false),
++          code: (text) => file(text, true),
++          linkIcon: (href) => icon(href, false),
++          codeIcon: (text) => icon(text, true),
++        ),
++      );
++    }
+     // In a chat whose files open (see FileOpenScope): links to them, and
+     // inline code naming one once it is known to be there.
+     final files = FileOpenScope.maybeOf(context);
 diff --git a/lib/chat/chat_feed.dart b/lib/chat/chat_feed.dart
-index c99d207..9fa734f 100644
 --- a/lib/chat/chat_feed.dart
 +++ b/lib/chat/chat_feed.dart
-@@ -4,6 +4,14 @@ import 'chat_models.dart';
+@@ -4,6 +4,16 @@ import 'chat_models.dart';
  import 'chat_session.dart';
  import 'composer/composer_draft.dart';
  
@@ -12,11 +88,19 @@ index c99d207..9fa734f 100644
 +  bool get loadingEarlier;
 +  int get prependedCount;
 +  Future<void> loadEarlier();
++  VoidCallback? stopOf(String? id);
++  VoidCallback? moveToBackgroundOf(String? id);
 +}
 +
  /// A conversation as a history view shows it: its items, and what can be
  /// done to them. A session's own, or a subagent's within it.
  abstract interface class ChatFeed implements Listenable {
+@@ -47,4 +57,4 @@ class SubagentFeed extends ChangeNotifier implements ChatFeed {
+   }
+
+-  final ChatSession session;
++  final PagedChatFeed session;
+   final List<String> path;
 diff --git a/lib/chat/chat_history_view.dart b/lib/chat/chat_history_view.dart
 index 1a1942d..7d21f7d 100644
 --- a/lib/chat/chat_history_view.dart
@@ -25,9 +109,8 @@ index 1a1942d..7d21f7d 100644
      this.forkAfter,
      this.onQuote,
      this.onQuoteAside,
-+    this.onEditMessage,
 +    this.messageEditor,
-+    this.preferDuration = false,
++    this.inferDuration = false,
 +    this.collapseSummaries = false,
      this.underTitle = false,
    });
@@ -35,10 +118,11 @@ index 1a1942d..7d21f7d 100644
    /// The conversation shown: a session's, or a subagent's.
    final ChatFeed feed;
 +
-+  /// Delegate editing when the source is remote.
-+  final ValueChanged<int>? onEditMessage;
-+  final Widget? Function(int index)? messageEditor;
-+  final bool preferDuration;
++  /// A remote editor inside the same animated layer as the local composer.
++  final Widget Function(
++    int index, VoidCallback close, Object tapRegion, ScrollController scroll,
++  )? messageEditor;
++  final bool inferDuration;
 +
 +  /// Remote conversations default to a summary even for paged and live turns.
 +  final bool collapseSummaries;
@@ -53,11 +137,10 @@ index 1a1942d..7d21f7d 100644
      );
      _computeDateDividers();
      _liveFoldSummaries.clear();
-@@ -480,14 +493,16 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+@@ -480,14 +493,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
        }
      }
      return TurnFooter(
-+      preferDuration: widget.preferDuration,
        answer: words.isEmpty ? null : words.join('\n\n'),
        onRetry: _canRetry(prompt, index)
            ? () => unawaited(_retryTurn(prompt))
@@ -72,14 +155,14 @@ index 1a1942d..7d21f7d 100644
        cost: _turnCosts[prompt],
      );
    }
-@@ -555,6 +570,28 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+@@ -555,6 +569,28 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
      }
      final answer = words.isEmpty ? null : words.join('\n\n');
      final onFork = widget.forkAfter?.call(index);
 +    // An older Link host can attach the usage only to the prompt, with
 +    // timestamps but no explicit duration. Never cross a finished reply.
 +    UserMessageItem? prompt;
-+    if (widget.preferDuration && item.worked == null) {
++    if (widget.inferDuration && item.worked == null) {
 +      for (var i = index - 1; i >= 0; i--) {
 +        final previous = _feed.itemAt(i);
 +        if (previous is UserMessageItem && !previous.queued) {
@@ -101,11 +184,10 @@ index 1a1942d..7d21f7d 100644
      if (answer == null &&
          onFork == null &&
          item.at == null &&
-@@ -563,11 +600,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+@@ -563,11 +599,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
        return null;
      }
      return TurnFooter(
-+      preferDuration: widget.preferDuration,
        answer: answer,
        onFork: onFork,
 -      at: item.at,
@@ -253,34 +335,46 @@ index 1a1942d..7d21f7d 100644
        if (_lastTurnWork() case final fold?) _unfoldedTurns.add(fold.start);
      }
      final editing = _editingIndex;
-@@ -2923,6 +2967,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
-   }
- 
-   void _startEditing(int index) {
-+    if (widget.onEditMessage case final edit?) {
-+      edit(index);
-+      return;
-+    }
-     final item = _feed.itemAt(index);
-     if (item is! UserMessageItem) return;
-     // Until the editor reports its height, hold the message's.
-@@ -3885,6 +3933,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
-       final date? => DateDivider(date: date),
-       null => null,
-     };
-+    if (item is UserMessageItem) {
-+      final editor = widget.messageEditor?.call(index);
-+      if (editor != null) {
-+        return Column(
-+          crossAxisAlignment: CrossAxisAlignment.stretch,
-+          children: [?dateDivider, editor],
-+        );
-+      }
-+    }
-     if (index == _editingIndex) {
-       final placeholder = AnimatedBuilder(
-         animation: _editorReveal,
-@@ -3977,7 +4034,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+@@ -3503,7 +3547,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+               child: Align(
+                 alignment: Alignment.topCenter,
+                 child: Padding(
+-                  padding: EdgeInsets.symmetric(horizontal: _gutter),
++                  padding: EdgeInsets.only(
++                    left: _gutter, right: _gutter,
++                    bottom: widget.messageEditor == null
++                        ? 0 : _editorInset + _chatBottomPadding,
++                  ),
+                   child: ChatColumn(
+                     maxWidth: widget.maxContentWidth,
+                     right: _columnRight,
+@@ -3532,7 +3580,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+                                             ))
+                                   : _editorOpened,
+                               closing: closing,
+-                              border: _feed.canEditMessages
++                              border: _feed.canEditMessages ||
++                                      widget.messageEditor != null
+                                   ? AppColors.bubbleBorder(focused: true)
+                                   : AppColors.bubbleBorder(),
+                               child: child,
+@@ -3567,7 +3616,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+                               child: TapRegion(
+                                 groupId: _editorTapRegion,
+                                 onTapOutside: _handleTapOutsideEditor,
+-                                child: !_feed.canEditMessages
++                                child: widget.messageEditor != null
++                                    ? widget.messageEditor!(
++                                        index,
++                                        _cancelEditing,
++                                        _editorTapRegion,
++                                        _viewerScroll,
++                                      )
++                                    : !_feed.canEditMessages
+                                     ? UserMessageViewer(
+                                         text: _editingText,
+                                         images: _editingImages,
+@@ -3977,7 +4033,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                  crossAxisAlignment: CrossAxisAlignment.start,
                  children: [
                    ?dateDivider,
@@ -329,6 +423,27 @@ index 7606507..886f62e 100644
    Future<void> loadEarlier() => switch (_kernel) {
      final LoadsHistory kernel => kernel.loadEarlier(),
      _ => Future.value(),
+@@ -924,6 +928,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
+   /// Found by the tool call that started it; where the kernel did not say
+   /// which, by its description, among those still running.
+-  ({AgentItem agent, List<String> path})? agentOf(KernelTask task) {
++  ({AgentItem agent, List<String> path})? agentOf(KernelTask task) =>
++      findTaskAgent(this, task);
++
++  static ({AgentItem agent, List<String> path})? findTaskAgent(
++      ChatFeed feed, KernelTask task) {
+     final id = task.toolUseId;
+     bool matches(AgentItem agent) => id != null
+         ? agent.id == id
+@@ -948,6 +956,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
+     if (id == null && task.kind != KernelTaskKind.agent) return null;
+-    for (var index = _transcript.length - 1; index >= 0; index--) {
+-      if (_transcript.itemAt(index) case final AgentItem agent) {
++    for (var index = feed.itemCount - 1; index >= 0; index--) {
++      if (feed.itemAt(index) case final AgentItem agent) {
+         if (within(agent, const []) case final found?) return found;
+       }
+     }
 diff --git a/lib/chat/composer/composer.dart b/lib/chat/composer/composer.dart
 index fae22d5..eaea503 100644
 --- a/lib/chat/composer/composer.dart
@@ -604,99 +719,152 @@ index 7d81432..4ddce4b 100644
      return stopped ? l10n.turnStopped(duration) : l10n.turnWorked(duration);
    }
 diff --git a/lib/chat/widgets/turn_footer.dart b/lib/chat/widgets/turn_footer.dart
-index 274e3b6..7939368 100644
 --- a/lib/chat/widgets/turn_footer.dart
 +++ b/lib/chat/widgets/turn_footer.dart
-@@ -57,6 +57,7 @@ abstract final class LiveTurnStatsSetting {
- class TurnFooter extends StatelessWidget {
-   const TurnFooter({
-     super.key,
-+    this.preferDuration = false,
-     this.answer,
-     this.onRetry,
-     this.onFork,
-@@ -70,6 +71,7 @@ class TurnFooter extends StatelessWidget {
- 
-   /// What the copy button copies; no button when null.
-   final String? answer;
-+  final bool preferDuration;
- 
-   /// Runs the turn again from its message, as sent (#1251): the last turn,
-   /// stopped or failed, perhaps on another model now; no button when null.
-@@ -131,7 +133,8 @@ class TurnFooter extends StatelessWidget {
+@@ -131,7 +131,9 @@ class TurnFooter extends StatelessWidget {
                  if (onFork != null) _ForkButton(onTap: onFork),
                ],
              ),
 -          if (showTime && at != null) MessageTimeLabel(at: at, fontSize: 12),
-+          if (showTime && at != null && (!preferDuration || worked == null))
-+            MessageTimeLabel(at: at, fontSize: 12),
++          // Use the reply's own day as reference for HH:mm, even in older turns.
++          if (showTime && at != null)
++            MessageTimeLabel(at: at, now: at, fontSize: 12),
            ..._stats(l10n),
          ];
          if (items.isEmpty) return const SizedBox.shrink();
-@@ -189,7 +192,9 @@ class TurnFooter extends StatelessWidget {
-         _Stat(
-           icon: _clockIcon,
-           text: AgentStep.formatDuration(worked, l10n: l10n),
--          hint: l10n.turnDurationHint,
-+          hint: preferDuration && at != null
-+              ? MessageTimes.formatFull(at!)
-+              : l10n.turnDurationHint,
-         ),
-       if (speed != null)
-         _Stat(
 diff --git a/lib/sidebar/sidebar.dart b/lib/sidebar/sidebar.dart
-index ad73b82..d704974 100644
 --- a/lib/sidebar/sidebar.dart
 +++ b/lib/sidebar/sidebar.dart
-@@ -200,6 +200,14 @@ class SidebarLink {
+@@ -200,6 +200,34 @@ class SidebarLink {
  /// project, date or status, pinned ones on top and archived ones tucked
  /// away at the bottom.
  class Sidebar extends StatefulWidget {
 +  /// Shared with the controller, which has no local Workspace.
-+  static Widget newChatButton(VoidCallback onTap) =>
-+      _NewAgentButton(onTap: onTap, icon: Codicons.add);
-+
 +  static Widget navigation(IconData icon, String label, VoidCallback onTap,
 +          {bool selected = false}) =>
 +      _NavRow(icon: icon, label: label, onTap: onTap, selected: selected);
 +
++  static Widget groupHeader({
++    required String label,
++    required int count,
++    required bool collapsed,
++    required VoidCallback? onToggle,
++    required Map<ThreadStatus, int> statuses,
++    Project? project,
++    bool pinned = false,
++    bool located = false,
++    VoidCallback? onCreate,
++    List<SidebarMenuItem> Function()? menu,
++  }) => _GroupHeader(
++    group: _Group('', label, const [], project: project),
++    count: count, collapsed: collapsed, light: onToggle == null,
++    onToggle: onToggle, statuses: statuses, pinned: pinned,
++    located: located, onCreate: onCreate, menu: menu,
++    icon: project == null ? null : SizedBox.square(
++      dimension: 24,
++      child: Center(child: Icon(Icons.folder_outlined,
++          size: 22 * ProjectIconView.glyphScale, color: AppColors.textMuted)),
++    ),
++  );
++
    const Sidebar({
      super.key,
      required this.workspace,
-@@ -3333,9 +3341,10 @@ const _newChatIconSvg =
-     'a1 1 0 0 0 .783.377c.35 0 .766-.334 1.599-1"/></svg>';
- 
- class _NewAgentButton extends StatefulWidget {
--  const _NewAgentButton({required this.onTap});
-+  const _NewAgentButton({required this.onTap, this.icon});
- 
-   final VoidCallback onTap;
-+  final IconData? icon;
- 
-   @override
-   State<_NewAgentButton> createState() => _NewAgentButtonState();
-@@ -3391,12 +3400,15 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
-               ),
-               child: Row(
-                 children: [
--                  SvgPicture.string(
--                    _newChatIconSvg,
--                    width: 16,
--                    height: 16,
--                    colorFilter: ColorFilter.mode(foreground, BlendMode.srcIn),
--                  ),
-+                  if (widget.icon case final icon?)
-+                    Icon(icon, color: foreground, size: 16)
-+                  else
-+                    SvgPicture.string(
-+                      _newChatIconSvg,
-+                      width: 16,
-+                      height: 16,
-+                      colorFilter: ColorFilter.mode(foreground, BlendMode.srcIn),
-+                    ),
-                   const SizedBox(width: 6),
-                   Expanded(
+@@ -3516,6 +3544,7 @@ class _GroupHeader extends StatelessWidget {
+     required this.collapsed,
+     required this.onToggle,
+     this.host,
++    this.count,
+     this.statuses = const {},
+     this.light = false,
+     this.onCreate,
+@@ -3533,2 +3562,3 @@ class _GroupHeader extends StatelessWidget {
+   final _Group group;
++  final int? count;
+   final bool collapsed;
+@@ -3611,5 +3641,6 @@ class _GroupHeader extends StatelessWidget {
+   Widget _build(BuildContext context, SidebarMenuState? menu) {
+     final project = group.project;
++    final total = count ?? group.threads.length;
+     final header = HoverBuilder(
+       cursor: onToggle == null ? MouseCursor.defer : SystemMouseCursors.click,
+       builder: (context, hovered) {
+@@ -3699,8 +3730,8 @@ class _GroupHeader extends StatelessWidget {
+-                if (collapsed && !light && group.threads.isNotEmpty)
++                if (collapsed && !light && total > 0)
+                   Padding(
+                     padding: const EdgeInsets.only(right: 6),
                      child: Text(
+-                      '${group.threads.length}',
++                      '$total',
+                       style: TextStyle(
+                         color: AppColors.textFaint,
+                         fontSize: 11,
+diff --git a/lib/sidebar/sidebar_attention.dart b/lib/sidebar/sidebar_attention.dart
+--- a/lib/sidebar/sidebar_attention.dart
++++ b/lib/sidebar/sidebar_attention.dart
+@@ -264,9 +264,20 @@ class SidebarAttentionButton extends StatefulWidget {
+     required this.onSelect,
+     this.surface,
+     this.now,
+-  });
+-
+-  final Workspace workspace;
+-  final ValueChanged<AgentThread> onSelect;
++  }) : badge = null, popover = null;
++
++  const SidebarAttentionButton.remote({
++    super.key,
++    required this.badge,
++    required this.popover,
++  }) : workspace = null,
++       onSelect = null,
++       surface = null,
++       now = null;
++
++  final ThreadStatus? badge;
++  final Widget Function(VoidCallback close)? popover;
++  final Workspace? workspace;
++  final ValueChanged<AgentThread>? onSelect;
+
+   /// Background color behind the button, used to outline the badge dot.
+@@ -309,4 +320,4 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
+   void _select(AgentThread thread) {
+     _close();
+-    widget.onSelect(thread);
++    widget.onSelect!(thread);
+   }
+@@ -316,5 +327,7 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
+     final l10n = context.l10n;
+     final clock = widget.now?.call() ?? DateTime.now();
+-    final snapshot = collectSidebarAttention(widget.workspace, now: clock);
+-    final badge = snapshot.badge;
++    final workspace = widget.workspace;
++    final badge = workspace == null
++        ? widget.badge
++        : collectSidebarAttention(workspace, now: clock).badge;
+     final dotBorder = widget.surface ?? AppColors.sidebarSurface;
+@@ -328,7 +341,7 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
+         tapRegionGroupId: _tapRegion,
+         onTapOutside: _close,
+-        builder: (context) => _AttentionPopover(
+-          workspace: widget.workspace,
++        builder: (context) => widget.popover?.call(_close) ?? _AttentionPopover(
++          workspace: widget.workspace!,
+           now: widget.now,
+           onSelect: _select,
+         ),
+diff --git a/lib/theme/svg_icons.dart b/lib/theme/svg_icons.dart
+--- a/lib/theme/svg_icons.dart
++++ b/lib/theme/svg_icons.dart
+@@ -60,6 +60,7 @@ class AppIcon extends StatelessWidget {
+       child: Center(
+         child: SvgPicture.asset(
+           asset,
++          package: 'baocode',
+           width: side,
+           height: side,
+           colorFilter: tint == null
 diff --git a/lib/customize/customize_view.dart b/lib/customize/customize_view.dart
 index e965111..3905c9e 100644
 --- a/lib/customize/customize_view.dart
@@ -928,6 +1096,33 @@ index 2665674..50f4e6b 100644
            decorations: [
              ...widget.decorations,
              ...?parts?.decorations,
+diff --git a/lib/notifications/notification_sound.dart b/lib/notifications/notification_sound.dart
+--- a/lib/notifications/notification_sound.dart
++++ b/lib/notifications/notification_sound.dart
+@@ -12,6 +12,6 @@ abstract final class NotificationSound {
+   /// Universfield (Pixabay, Pixabay Content License), as a WAV file, which
+   /// Windows plays from memory as it is.
+-  static const microwaveAsset = 'assets/sounds/microwave.wav';
+-  static const manOhYeahAsset = 'assets/sounds/man-oh-yeah.wav';
+-  static const gulpGulpGulpGulpAsset = 'assets/sounds/gulp-gulp-gulp-gulp.wav';
++  static const microwaveAsset = 'packages/baocode/assets/sounds/microwave.wav';
++  static const manOhYeahAsset = 'packages/baocode/assets/sounds/man-oh-yeah.wav';
++  static const gulpGulpGulpGulpAsset = 'packages/baocode/assets/sounds/gulp-gulp-gulp-gulp.wav';
+
+diff --git a/lib/notifications/system_sounds_io.dart b/lib/notifications/system_sounds_io.dart
+--- a/lib/notifications/system_sounds_io.dart
++++ b/lib/notifications/system_sounds_io.dart
+@@ -102,7 +102,9 @@
+ Future<void> notifyLinux(String title, String body) async {
+   try {
+     await Process.start('notify-send', [
+-      '--app-name=BaoCode',
++      '--app-name=BaoClient',
++      '--hint=boolean:suppress-sound:true',
++      '--',
+       title,
+       body,
+     ], mode: ProcessStartMode.detached);
 diff --git a/lib/icons/brand_logos.dart b/lib/icons/brand_logos.dart
 index 18e10bb..c892b83 100644
 --- a/lib/icons/brand_logos.dart

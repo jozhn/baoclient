@@ -34,15 +34,25 @@ class EditDraft {
 }
 
 class InlineMessageEditor extends StatefulWidget {
-  const InlineMessageEditor(this.draft, this.close, {super.key});
-  final EditDraft draft;
+  const InlineMessageEditor({
+    super.key,
+    required this.controller,
+    required this.index,
+    required this.close,
+    required this.tapRegion,
+    required this.scroll,
+  });
+  final Controller controller;
+  final int index;
   final VoidCallback close;
+  final Object tapRegion;
+  final ScrollController scroll;
   @override
   State<InlineMessageEditor> createState() => _InlineMessageEditorState();
 }
 
 class _InlineMessageEditorState extends State<InlineMessageEditor> {
-  EditDraft get draft => widget.draft;
+  late final draft = EditDraft(widget.controller, widget.index);
   Controller get c => draft.c;
   bool busy = false;
   List<dynamic>? review;
@@ -57,19 +67,20 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
       draft.input.selection = TextSelection.collapsed(
         offset: draft.input.text.length,
       );
-      Scrollable.ensureVisible(
-        context,
-        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-      );
     });
   }
 
-  void cancel() {
-    if (busy) return;
+  @override
+  void dispose() {
     if (polishing != null) {
       c.call(LinkMethods.cancelPolishPrompt, {'id': polishing}).ignore();
     }
-    widget.close();
+    draft.dispose();
+    super.dispose();
+  }
+
+  void cancel() {
+    if (!busy) widget.close();
   }
 
   void polish() => guard(() async {
@@ -153,14 +164,11 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
         return KeyEventResult.ignored;
       },
       child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
         padding: const EdgeInsets.fromLTRB(7, 10, 7, 6),
         decoration: BoxDecoration(
           color: AppColors.bubbleFill,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: Color.lerp(AppColors.bubbleBorder(), AppColors.accent, .24)!,
-          ),
+          borderRadius: BorderRadius.circular(UserMessageEditMorph.radius),
+          border: Border.all(color: AppColors.bubbleBorder(focused: true)),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -174,33 +182,46 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                     : 'Keeping ${images.length} original images',
                 style: small,
               ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5),
-              child: TextField(
-                key: const ValueKey('edit-sent-text'),
-                controller: draft.input,
-                focusNode: draft.focus,
-                readOnly: busy,
-                onChanged: (_) {
-                  if (review != null) setState(() => review = null);
-                },
-                minLines: 2,
-                maxLines: 7,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  height: 1.5,
-                  color: AppColors.textPrimary,
+            Flexible(
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: UserMessageViewer.maxHeight(context),
                 ),
-                decoration: const InputDecoration(
-                  isCollapsed: true,
-                  border: InputBorder.none,
-                  contentPadding: EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 5),
+                child: TextField(
+                  key: const ValueKey('edit-sent-text'),
+                  contextMenuBuilder: _composerMenu,
+                  controller: draft.input,
+                  scrollController: widget.scroll,
+                  focusNode: draft.focus,
+                  readOnly: busy,
+                  onChanged: (_) {
+                    if (review != null) setState(() => review = null);
+                  },
+                  minLines: 2,
+                  maxLines: null,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.5,
+                    color: AppColors.textPrimary,
+                  ),
+                  decoration: const InputDecoration(
+                    isCollapsed: true,
+                    border: InputBorder.none,
+                    contentPadding: EdgeInsets.only(bottom: 8),
+                  ),
                 ),
               ),
             ),
             Row(
               children: [
-                Expanded(child: RemoteChoices(c, draft.focus)),
+                Expanded(
+                  child: RemoteChoices(
+                    c,
+                    draft.focus,
+                    tapRegionGroupId: widget.tapRegion,
+                  ),
+                ),
                 tool(
                   Codicons.close,
                   zh ? '取消编辑 (Esc)' : 'Cancel editing (Esc)',

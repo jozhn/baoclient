@@ -4,14 +4,18 @@ import 'package:baocode/chat/widgets/user_message_bubble.dart';
 
 import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/chat/widgets/assistant_text.dart';
-import 'package:baocode/ide/ide_hover.dart';
+import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/ide/ide_notifications.dart';
-import 'package:baocode/chat/message_times.dart';
 import 'package:baocode/chat/widgets/turn_footer.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
 import 'package:baocode/chat/widgets/fold_line.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
+import 'package:baocode/chat/panels/queue_panel.dart';
+import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/chat/agent_view.dart';
+import 'package:baocode/chat/widgets/agent_step.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/material_file_icons.dart' show FileIcon;
 import 'package:baocode/search/search_palette.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/ide/ide_find_widget.dart';
@@ -31,19 +35,53 @@ import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:baocode/theme/app_theme.dart' show AppColors;
+import 'package:baocode/workspace/islands.dart' show Islands;
 import 'package:flutter_test/flutter_test.dart';
 
 class TestController extends Controller {
   TestController(super.store);
   int draftsStarted = 0;
-  Json? edited, chosen;
+  Json? edited, chosen, stopped;
+  final queueCalls = <(String, Json)>[];
+  bool cancelled = true;
   bool rewind = false;
   String? readPath;
   @override
   Future<Json> call(String method, [Json params = const {}]) async {
+    if (method == LinkMethods.cancelQueued ||
+        method == LinkMethods.moveQueued ||
+        method == LinkMethods.sendQueuedNow ||
+        method == LinkMethods.send) {
+      queueCalls.add((method, params));
+      if (method == LinkMethods.send) {
+        return {'session': session, 'turn': 'new'};
+      }
+      return {'cancelled': cancelled};
+    }
     if (method == LinkMethods.files) {
       return {
         'paths': ['lib/command_search.dart', 'README.md'],
+      };
+    }
+    if (method == LinkMethods.folder) {
+      return switch (params['path']) {
+        '' => {
+          'folders': ['build', 'lib'],
+          'files': ['README.md'],
+        },
+        'build' => {
+          'folders': ['Release'],
+          'files': ['build.log'],
+        },
+        'build/Release' => {
+          'folders': [],
+          'files': ['Demo.exe', 'app.ico', 'output.log'],
+        },
+        _ => {
+          'folders': [],
+          'files': ['command_search.dart'],
+        },
       };
     }
     if (method == LinkMethods.read) {
@@ -80,6 +118,7 @@ class TestController extends Controller {
         ],
       };
     }
+    if (method == LinkMethods.stopTask) stopped = params;
     if (method == LinkMethods.choose) chosen = params;
     if (method == LinkMethods.edit) edited = params;
     if (method == LinkMethods.rewindPlan) {
@@ -145,6 +184,214 @@ void main() {
     });
     expect(stats!.limits.map((w) => w.utilization), [.12, .58]);
   });
+  testWidgets('right click edits the composer and keeps the selected text', (
+    tester,
+  ) async {
+    final c = TestController(
+      LinkStore(File('unused'), LinkIdentity.generate()),
+    );
+    await tester.runAsync(WorkbenchThemeService.instance.initialize);
+    String clipboard = 'draft';
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      switch (call.method) {
+        case 'Clipboard.hasStrings':
+          return {'value': clipboard.isNotEmpty};
+        case 'Clipboard.getData':
+          return {'text': clipboard};
+        case 'Clipboard.setData':
+          clipboard = call.arguments['text'];
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(BaoApp(c, discover: false));
+    c.device = c.store.key.id;
+    c.online = true;
+    c.target = const DeviceInfo(
+      name: 'Studio',
+      kind: 'windows',
+      system: 'Windows',
+    );
+    c.state = LinkState.fromJson({
+      'projects': [
+        {'id': 'p', 'name': 'Project'},
+      ],
+    });
+    c.session = 's';
+    c.project = 'p';
+    c.update = LinkSessionUpdate.fromJson({'session': 's'});
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField).last;
+    final input = tester.widget<TextField>(field).controller!;
+    Future<void> choose(String item, {double x = 8}) async {
+      await tester.tapAt(
+        tester.getTopLeft(field) + Offset(x, 9),
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      for (final label in ['剪切', '复制', '粘贴', '全选']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('粘贴');
+    expect(input.text, 'draft');
+    await choose('全选');
+    expect(input.selection.textInside(input.text), 'draft');
+    clipboard = '';
+    await choose('复制');
+    expect(clipboard, 'draft');
+    await choose('剪切');
+    expect(input.text, isEmpty);
+    expect(c.drafts[c.selection]!.text, isEmpty);
+    await tester.enterText(field, 'abc');
+    input.selection = const TextSelection(baseOffset: 0, extentOffset: 1);
+    clipboard = '!';
+    await choose('粘贴', x: 160);
+    expect(input.text, 'abc!');
+    expect(c.drafts[c.selection]!.text, 'abc!');
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('queued messages use the desktop panel and remote actions', (
+    tester,
+  ) async {
+    final c = TestController(
+      LinkStore(File('unused'), LinkIdentity.generate()),
+    );
+    await tester.runAsync(WorkbenchThemeService.instance.initialize);
+    await tester.pumpWidget(BaoApp(c, discover: false));
+    c.device = c.store.key.id;
+    c.online = true;
+    c.target = const DeviceInfo(
+      name: 'Studio',
+      kind: 'windows',
+      system: 'Windows',
+    );
+    c.state = LinkState.fromJson({
+      'projects': [
+        {'id': 'p', 'name': 'Project'},
+      ],
+      'sessions': [
+        {'id': 's', 'project': 'p', 'title': 'Queue', 'updated': 123},
+      ],
+    });
+    c.session = 's';
+    c.project = 'p';
+    c.items = [
+      {'t': 'user', 'text': 'Working'},
+    ];
+    const first = {
+      'id': 'a',
+      'item': {
+        't': 'user',
+        'text': 'one\ntwo\n[Image #2]',
+        'images': [
+          {'name': 'image.png', 'n': 2, 'type': 'image/png', 'data': 'AQID'},
+        ],
+      },
+    };
+    const second = {
+      'id': 'b',
+      'item': {'t': 'user', 'text': 'next'},
+    };
+    void queue(List<Json> entries) {
+      c.update = LinkSessionUpdate.fromJson({
+        'session': 's',
+        'items': c.items,
+        'live': true,
+        'queued': entries,
+      });
+      c.notifyListeners();
+    }
+
+    queue([first, second]);
+    await tester.pumpAndSettle();
+    final panel = find.byType(QueuePanel);
+    Finder action(IconData icon) =>
+        find.descendant(of: panel, matching: find.byIcon(icon));
+    expect(find.text('2 条排队中 · 当前任务结束后依次发送'), findsOneWidget);
+    expect(action(Codicons.gripper), findsNWidgets(2));
+    expect(action(Codicons.edit), findsNWidgets(2));
+    final drag = await tester.startGesture(
+      tester.getCenter(action(Codicons.gripper).first),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    for (var i = 0; i < 8; i++) {
+      await drag.moveBy(const Offset(0, 5));
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(c.queueCalls.single.$1, LinkMethods.moveQueued);
+    expect(c.queueCalls.single.$2, {'session': 's', 'id': 'a', 'index': 1});
+    c.queueCalls.clear();
+    await tester.tap(find.text('one two [Image #2] · 1 张图片'));
+    await tester.pumpAndSettle();
+    expect(find.text('one\ntwo\n[Image #2]'), findsOneWidget);
+    expect(c.queueCalls, isEmpty);
+    await tester.tap(action(Codicons.arrowUp).last);
+    await tester.tap(action(Codicons.trash).last);
+    expect(c.queueCalls[0].$1, LinkMethods.sendQueuedNow);
+    expect(c.queueCalls[1].$1, LinkMethods.cancelQueued);
+    expect(c.queueCalls[1].$2, {'session': 's', 'id': 'b'});
+    final composer = find.byType(TextField).last;
+    await tester.enterText(composer, 'draft ');
+    c.cancelled = false;
+    await tester.tap(action(Codicons.edit).first);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(composer).controller!.text, 'draft ');
+    c.cancelled = true;
+    await tester.tap(action(Codicons.edit).first);
+    await tester.pumpAndSettle();
+    expect(c.queueCalls.last.$2, {'session': 's', 'id': 'a'});
+    expect(
+      tester.widget<TextField>(composer).controller!.text,
+      'draft one\ntwo',
+    );
+    expect(find.text('image.png'), findsOneWidget);
+    queue([second]);
+    await tester.pumpAndSettle();
+    expect(find.text('1 条排队中 · 当前任务结束后依次发送'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(500, 490));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpAndSettle();
+    expect(action(Codicons.trash).hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    final sent = c.queueCalls
+        .firstWhere((call) => call.$1 == LinkMethods.send)
+        .$2;
+    expect(sent['text'], 'draft one\ntwo');
+    expect(sent['images'], [
+      {'type': 'image/png', 'data': 'AQID', 'name': 'image.png'},
+    ]);
+    expect(c.queueCalls.last.$1, LinkMethods.moveQueued);
+    expect(c.queueCalls.last.$2, {'session': 's', 'id': 'new', 'index': 0});
+    queue([]);
+    await tester.pump();
+    expect(panel, findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(Chat),
+        matching: find.byType(PixelLoader),
+      ),
+      findsNothing,
+    );
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('desktop history, picker, color theme and split panel', (
     tester,
   ) async {
@@ -279,7 +526,7 @@ void main() {
         't': 'text',
         'text': '已把文件索引移到后台，搜索时只更新匹配结果。\n\n**这次调整了两处**\n\n- 输入时合并短时间内的重复请求。\n- 切换项目后丢弃旧的搜索结果。\n\n可以用下面的命令运行回归测试。\n\n```bash\nflutter test test/search\n```\n\n测试通过，覆盖了中文路径、空关键词和快速切换项目。',
         'suggest': ['继续优化缓存', '补充集成测试', '检查其他页面'],
-        'at': DateTime.now().millisecondsSinceEpoch,
+        'at': DateTime(2025, 12, 12, 13, 17, 35).millisecondsSinceEpoch,
         'final': true,
       },
     ];
@@ -411,35 +658,34 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(ReplySuggestionBar), findsOneWidget);
+    Finder footerText(String text) =>
+        find.descendant(of: find.byType(TurnFooter), matching: find.text(text));
+    final shortTime = footerText('13:17');
+    final fullTime = footerText('2025-12-12 13:17:35');
     void checkAlignment() {
       final left = tester.getTopLeft(find.byType(AssistantText).last).dx;
-      final time = find.descendant(
-        of: find.byType(TurnFooter),
-        matching: find.text('35秒'),
-      );
-      expect(find.text('36.78 tok/s'), findsOneWidget);
-      expect(find.text('19.40k tokens'), findsOneWidget);
-      expect(find.text(r'$0.81'), findsOneWidget);
-      final finished = DateTime.fromMillisecondsSinceEpoch(
-        (c.items.last! as Map)['at'] as int,
+      final duration = footerText('35秒');
+      expect(footerText('36.78 tok/s'), findsOneWidget);
+      expect(footerText('19.40k tokens'), findsOneWidget);
+      expect(footerText(r'$0.81'), findsOneWidget);
+      expect(shortTime, findsOneWidget);
+      expect(
+        tester.widget<TurnFooter>(find.byType(TurnFooter).last).onFork,
+        isNull,
       );
       expect(
-        find.ancestor(
-          of: time,
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is IdeHover &&
-                widget.message == MessageTimes.formatFull(finished),
-          ),
-        ),
-        findsOneWidget,
+        tester.getTopRight(shortTime).dx,
+        lessThan(tester.getTopLeft(duration).dx),
       );
       final copy = find.descendant(
         of: find.byType(TurnFooter),
         matching: find.byType(CopyButton),
       );
       expect(tester.getTopLeft(copy).dx, closeTo(left, 0.1));
-      expect(tester.getTopRight(copy).dx, lessThan(tester.getTopLeft(time).dx));
+      expect(
+        tester.getTopRight(copy).dx,
+        lessThan(tester.getTopLeft(shortTime).dx),
+      );
       final pill = find
           .descendant(
             of: find.byType(ReplySuggestionBar),
@@ -478,8 +724,208 @@ void main() {
     }
 
     checkAlignment();
+    final clockMouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+    );
+    await clockMouse.addPointer();
+    await clockMouse.down(tester.getCenter(shortTime));
+    await clockMouse.up();
+    await tester.pumpAndSettle();
+    expect(fullTime, findsOneWidget);
+    expect(shortTime, findsNothing);
+    expect(footerText('35秒'), findsOneWidget);
+    await shot('footer-full');
+    await clockMouse.down(tester.getCenter(fullTime));
+    await clockMouse.up();
+    await clockMouse.removePointer();
+    await tester.pumpAndSettle();
+    expect(fullTime, findsNothing);
+    checkAlignment();
     await checkToast('light');
     await shot('alignment031');
+    final originalItems = c.items;
+    const lastPrompt = '提交推送并部署后端';
+    c.items = [
+      ...originalItems,
+      {
+        't': 'text',
+        'text': List.filled(30, '验证构建和测试结果。').join('\n'),
+        'final': true,
+      },
+      {'t': 'user', 'text': lastPrompt},
+    ];
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    final lastBubble = find
+        .byWidgetPredicate(
+          (w) => w is UserMessageBubble && w.text == lastPrompt,
+        )
+        .last;
+    final bottom = tester.getRect(lastBubble).bottom;
+    final viewport = tester.getRect(find.byType(ChatHistoryView));
+    expect(bottom, closeTo(viewport.bottom - 24, 1));
+    await shot('sent-before');
+    await tester.tap(find.text(lastPrompt, findRichText: true).last);
+    await tester.pump();
+    final floating = find.byType(InlineMessageEditor);
+    final transition = find.byType(UserMessageEditMorph);
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final frame = tester.widget<UserMessageEditMorph>(transition);
+      final box = tester.getRect(transition);
+      final height = ui.lerpDouble(
+        frame.from.rect.height,
+        box.height,
+        frame.progress,
+      )!;
+      expect(box.top + height, closeTo(bottom, 1));
+      await shot('sent-open-$i');
+    }
+    await tester.pumpAndSettle();
+    expect(tester.getRect(floating).bottom, closeTo(bottom, 1));
+    await tester.tapAt(viewport.bottomLeft + const Offset(50, -10));
+    await tester.pump();
+    for (var i = 0; i < 16; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      await shot('sent-close-$i');
+    }
+    await tester.pumpAndSettle();
+    expect(floating, findsNothing);
+    expect(c.edited, isNull);
+    expect(tester.getRect(lastBubble).bottom, closeTo(bottom, 1));
+    await tester.tap(find.text(lastPrompt, findRichText: true).last);
+    await tester.pumpAndSettle();
+    final inlineText = find.byKey(const ValueKey('edit-sent-text'));
+    final modePicker = find.descendant(
+      of: floating,
+      matching: find.byKey(const ValueKey('mode')),
+    );
+    await tester.tap(modePicker);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Plan').last);
+    await tester.pumpAndSettle();
+    expect(floating, findsOneWidget);
+    await tester.enterText(inlineText, List.filled(25, lastPrompt).join('\n'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(floating).top, greaterThanOrEqualTo(viewport.top));
+    expect(tester.getRect(floating).bottom, lessThanOrEqualTo(viewport.bottom));
+    expect(
+      tester
+          .widget<TextField>(inlineText)
+          .scrollController!
+          .position
+          .maxScrollExtent,
+      greaterThan(0),
+    );
+    await shot('sent-long');
+    tester.view.physicalSize = const Size(1220, 360);
+    await tester.pumpAndSettle();
+    final shortView = tester.getRect(find.byType(ChatHistoryView));
+    expect(tester.getRect(floating).top, greaterThanOrEqualTo(shortView.top));
+    expect(
+      tester.getRect(floating).bottom,
+      lessThanOrEqualTo(shortView.bottom),
+    );
+    await shot('sent-short-window');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(floating, findsNothing);
+    expect(c.edited, isNull);
+    tester.view.physicalSize = const Size(1220, 760);
+    c.items = originalItems;
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    final agents = find.text('智能体');
+    final bell = find.byKey(const ValueKey('sidebar-attention-button'));
+    final projectHeader = find.byKey(const ValueKey('project-BaoCode'));
+    final firstSession = find.byKey(const ValueKey('session-s0'));
+    expect(tester.getCenter(agents).dx, lessThan(tester.getCenter(bell).dx));
+    expect(
+      tester.getCenter(bell).dx,
+      lessThan(tester.getCenter(find.text('按项目')).dx),
+    );
+    expect(tester.getSize(projectHeader).height, 32);
+    expect(tester.getSize(firstSession).height, 22);
+    expect(find.text('15分钟'), findsOneWidget);
+    expect(
+      find.descendant(of: projectHeader, matching: find.text('3')),
+      findsNothing,
+    );
+    await tester.tap(projectHeader);
+    await tester.pumpAndSettle();
+    expect(firstSession, findsNothing);
+    expect(
+      find.descendant(of: projectHeader, matching: find.text('3')),
+      findsOneWidget,
+    );
+    await tester.tap(find.bySemanticsLabel('全部折叠'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('session-s3')), findsNothing);
+    await tester.tap(find.bySemanticsLabel('全部展开'));
+    await tester.pumpAndSettle();
+    expect(firstSession, findsOneWidget);
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    expect(find.text('全部标为已读'), findsOneWidget);
+    await shot('sidebar-attention');
+    await tester.tap(find.text('全部标为已读'));
+    await tester.pumpAndSettle();
+    expect(c.isUnread(c.state!.sessions[1]), isFalse);
+    await tester.tap(find.text('按项目'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('日期'));
+    await tester.pumpAndSettle();
+    expect(find.text('按日期'), findsOneWidget);
+    expect(firstSession, findsOneWidget);
+    await tester.tap(find.text('按日期'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('状态'));
+    await tester.pumpAndSettle();
+    expect(find.text('已完成'), findsWidgets);
+    await tester.tap(find.text('按状态'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('项目'));
+    await tester.pumpAndSettle();
+    expect(projectHeader, findsOneWidget);
+    final newChat = find.text('新对话').first;
+    final newChatRow = find
+        .ancestor(of: newChat, matching: find.byType(Row))
+        .first;
+    final plus = find.descendant(
+      of: newChatRow,
+      matching: find.byIcon(Icons.add_rounded),
+    );
+    final button = find
+        .ancestor(of: newChatRow, matching: find.byType(AnimatedContainer))
+        .first;
+    final idle = BoxDecoration(
+      color: AppColors.code,
+      borderRadius: BorderRadius.circular(Islands.controlRadius),
+      border: Border.all(color: Islands.border),
+    );
+    final hovered = idle.copyWith(
+      color: Color.alphaBlend(AppColors.bubbleHover, AppColors.code),
+    );
+    AnimatedContainer newChatCard() => tester.widget<AnimatedContainer>(button);
+    expect(tester.getSize(plus), const Size.square(16));
+    expect(tester.getSize(button).height, 30);
+    expect(newChatCard().duration, const Duration(milliseconds: 120));
+    expect(newChatCard().decoration, idle);
+    final position = tester.getTopLeft(plus);
+    final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await pointer.addPointer(location: tester.getCenter(newChat));
+    await tester.pumpAndSettle();
+    expect(newChatCard().decoration, hovered);
+    await shot('new-chat-hover');
+    await pointer.down(tester.getCenter(newChat));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(plus), position);
+    expect(newChatCard().decoration, hovered);
+    await pointer.cancel();
+    await pointer.removePointer();
+    await tester.pumpAndSettle();
+    expect(newChatCard().decoration, idle);
     await tester.tap(find.text('搜索').first);
     await tester.pumpAndSettle();
     final palette = find.byType(SearchPalette);
@@ -665,12 +1111,51 @@ void main() {
     await tester.tapAt(const Offset(600, 450));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, 'Later draft');
-    await tester.tap(find.byType(UserMessageBubble).first);
+    final bubble = find.byType(UserMessageBubble).first;
+    final morph = find.byType(UserMessageEditMorph);
+    final history = find.byType(ChatHistoryView);
+    await tester.tap(bubble);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(
+      tester.widget<UserMessageEditMorph>(morph).progress,
+      inExclusiveRange(0, 1),
+    );
+    await shot('edit-opening');
+    await tester.pumpAndSettle();
+    expect(tester.widget<UserMessageEditMorph>(morph).progress, 1);
+    final bounds = tester.getRect(history);
+    expect(tester.getRect(morph).top, greaterThanOrEqualTo(bounds.top));
+    expect(tester.getRect(morph).bottom, lessThanOrEqualTo(bounds.bottom));
+    await tester.tapAt(bounds.bottomLeft + const Offset(12, -12));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(tester.widget<UserMessageEditMorph>(morph).closing, isTrue);
+    expect(
+      tester.widget<UserMessageEditMorph>(morph).progress,
+      inExclusiveRange(0, 1),
+    );
+    await shot('edit-closing');
+    await tester.pumpAndSettle();
+    expect(find.byType(InlineMessageEditor), findsNothing);
+    expect(c.edited, isNull);
+    await tester.tap(bubble);
     await tester.pumpAndSettle();
     expect(find.byType(InlineMessageEditor), findsOneWidget);
     expect(find.byType(Dialog), findsNothing);
     await shot('edit030');
     final editor = find.byKey(const ValueKey('edit-sent-text'));
+    final editing = tester.widget<TextField>(editor).controller!;
+    await tester.tap(
+      editor,
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('剪切'), findsOneWidget);
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
+    expect(editing.selection.textInside(editing.text), editing.text);
     await tester.enterText(editor, 'Replacement text');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -816,6 +1301,253 @@ void main() {
     await tester.pumpAndSettle();
     expect(c.project, 'dashboard');
     expect(c.session, 'new-2');
+    final started = DateTime.now()
+        .subtract(const Duration(seconds: 8))
+        .millisecondsSinceEpoch;
+    const names = ['定位原版项目和会话行', '核对原版智能体工具栏行为'];
+    final loader = PixelLoaderRole.subagent.style;
+    final initialLoader = loader.value;
+    addTearDown(() => loader.value = initialLoader);
+    loader.value = PixelLoaderStyle.circle;
+    void updateTasks({bool done = false}) {
+      c.items = [
+        {'t': 'user', 'text': '检查侧边栏布局'},
+        {'t': 'text', 'text': '我会核对原版项目和会话行的缩进、图标和时间。'},
+        for (final (i, name) in names.indexed)
+          {
+            't': 'agent',
+            'id': 'agent$i',
+            'description': name,
+            'startedAt': started,
+            'status': done ? 'succeeded' : 'running',
+            'model': 'GPT-6.3 Astra',
+            'background': true,
+            'prompt':
+                'Find the original sidebar widgets and compare their layout.',
+            'children': [
+              {
+                't': 'text',
+                'text': 'I will check how the sidebar is laid out.',
+              },
+              {
+                't': 'terminal',
+                'command': 'ls lib/sidebar',
+                'status': 'succeeded',
+              },
+              if (done) {'t': 'text', 'text': 'The layout has been verified.'},
+            ],
+            if (done) 'result': 'Layout checked.',
+          },
+        if (!done) ...[
+          {
+            't': 'tool',
+            'kind': 'read',
+            'target': 'lib/main.dart',
+            'status': 'succeeded',
+          },
+          {'t': 'terminal', 'command': 'ls lib/sidebar', 'status': 'succeeded'},
+          {
+            't': 'live',
+            'label': 'Planning next move',
+            'whimsical': true,
+            'startedAt': started,
+            'tokens': 592,
+            'speed': 56.44,
+          },
+        ],
+      ];
+      c.update = LinkSessionUpdate.fromJson({
+        'session': c.session,
+        'items': c.items,
+        'count': c.items.length,
+        'live': !done,
+        'tasks': [
+          for (final (i, name) in names.indexed)
+            {
+              'kind': 'agent',
+              'description': name,
+              'startedAt': started,
+              'id': 'task$i',
+              'toolUseId': 'agent$i',
+              'stoppable': i == 0,
+              'status': done ? 'succeeded' : 'running',
+            },
+        ],
+      });
+      c.notifyListeners();
+    }
+
+    final composer = find.byType(TextField).last;
+    await tester.enterText(composer, 'draft kept');
+    updateTasks();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final strip = find.byType(ActivityStrip);
+    expect(strip, findsOneWidget);
+    expect(find.byType(AgentStep), findsNWidgets(2));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 360));
+    await shot('background-tasks');
+    final cardStop = find.descendant(
+      of: find.byType(AgentStep),
+      matching: find.byIcon(Icons.stop_rounded),
+    );
+    expect(cardStop, findsOneWidget);
+    await tester.tap(cardStop);
+    await tester.pump();
+    expect(c.stopped, {'session': 'new-2', 'agent': 'agent0'});
+    expect(find.byType(SubagentHeader), findsNothing);
+    final stop = find.descendant(
+      of: strip,
+      matching: find.byIcon(Icons.stop_rounded),
+    );
+    expect(stop, findsOneWidget);
+    await tester.tap(stop);
+    await tester.pump();
+    expect(c.stopped, {'session': 'new-2', 'task': 'task0'});
+    expect(find.byType(SubagentHeader), findsNothing);
+    await tester.tap(
+      find.descendant(of: strip, matching: find.text(names.first)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(SubagentHeader), findsOneWidget);
+    expect(
+      find.textContaining('Find the original sidebar', findRichText: true),
+      findsWidgets,
+    );
+    expect(composer.hitTestable(), findsNothing);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 650));
+    await shot('background-detail');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+    expect(find.byType(SubagentHeader), findsNothing);
+    expect(tester.widget<TextField>(composer).controller!.text, 'draft kept');
+    await tester.tap(find.byType(AgentStep).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(SubagentHeader), findsOneWidget);
+    updateTasks(done: true);
+    await tester.pumpAndSettle();
+    expect(strip, findsNothing);
+    expect(
+      find.textContaining('Layout checked.', findRichText: true),
+      findsWidgets,
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SubagentHeader),
+        matching: find.text('对话'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(SubagentHeader), findsNothing);
+    expect(c.session, 'new-2');
+    final now = DateTime.now();
+    const longTitle = '用CF R2和CDN实现免费更新和下载';
+    c.state = LinkState.fromJson({
+      'projects': [
+        for (final project in ['baoclient', 'clash', 'QQSpeedClient'])
+          {'id': project, 'name': project},
+      ],
+      'sessions': [
+        {
+          'id': 's0',
+          'project': 'baoclient',
+          'title': longTitle,
+          'status': 'running',
+          'updated': now.millisecondsSinceEpoch,
+        },
+        {
+          'id': 's1',
+          'project': 'clash',
+          'title': '将v2rayN节点转为Clash订阅',
+          'updated': now
+              .subtract(const Duration(hours: 18))
+              .millisecondsSinceEpoch,
+        },
+      ],
+    });
+    final style = PixelLoaderRole.agent.style;
+    final previousStyle = style.value;
+    addTearDown(() => style.value = previousStyle);
+    style.value = PixelLoaderStyle.circle;
+    await c.open('s0', 'baoclient');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('18小时'), findsOneWidget);
+    expect(find.byKey(const ValueKey('project-QQSpeedClient')), findsOneWidget);
+    expect(
+      find.descendant(of: firstSession, matching: find.byType(PixelLoader)),
+      findsOneWidget,
+    );
+    await shot('agents-running');
+    await tester.tap(bell);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 180));
+    final popover = find.byKey(const ValueKey('sidebar-attention-popover'));
+    await tester.tap(
+      find.descendant(of: popover, matching: find.text('将v2rayN节点转为Clash订阅')),
+    );
+    await tester.pump();
+    expect(c.session, 's1');
+
+    c.state = LinkState.fromJson({
+      'projects': [
+        {'id': 'demo', 'name': 'Demo', 'path': r'C:\work\Demo'},
+      ],
+      'sessions': [
+        {
+          'id': 'demo-chat',
+          'title': '查看构建产物',
+          'project': 'demo',
+          'updated': now.millisecondsSinceEpoch,
+        },
+      ],
+    });
+    await c.open('demo-chat', 'demo');
+    c.items = [
+      {'t': 'user', 'text': '查看构建产物和输出日志'},
+      {
+        't': 'text',
+        'text': '已完成构建。\n\n[新版 Demo.exe](C:/work/Demo/build/Release/Demo.exe) · [输出日志](build/Release/output.log)\n\n已按 `.gitignore` 排除构建目录。',
+        'final': true,
+      },
+    ];
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    final links = find.descendant(
+      of: find.byType(AssistantText),
+      matching: find.byType(FileIcon),
+    );
+    expect(links, findsNWidgets(3));
+    // Click the text immediately to the right of each inline file icon.
+    Offset linkText(Finder icon) =>
+        tester.getCenter(icon) + const Offset(20, 0);
+    await tester.tapAt(linkText(links.at(1)), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(c.readPath, 'build/Release/output.log');
+    expect(
+      find.byKey(const ValueKey('build/Release/Demo.exe')),
+      findsOneWidget,
+    );
+    await shot('ignored-files');
+    await tester.tapAt(
+      linkText(links.first),
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('在侧边栏中打开'), findsOneWidget);
+    expect(find.text('另存为...'), findsOneWidget);
+    await tester.tapAt(const Offset(550, 455));
+    await tester.pumpAndSettle();
+    await tester.tapAt(linkText(links.last), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(c.readPath, '.gitignore');
     await tester.pumpWidget(const SizedBox());
     await tester.binding.setSurfaceSize(null);
     c.dispose();

@@ -1,5 +1,59 @@
 part of 'main.dart';
 
+Widget _composerMenu(BuildContext context, EditableTextState editor) {
+  final position = editor.contextMenuAnchors.primaryAnchor;
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    if (!context.mounted || !editor.mounted) return;
+    editor.hideToolbar();
+    final controller = editor.widget.controller;
+    final selection = controller.selection;
+    final at = editor.renderEditable.getPositionForPoint(position);
+    if (selection.isCollapsed ||
+        at.offset < selection.start ||
+        at.offset > selection.end) {
+      controller.selection = TextSelection.fromPosition(at);
+    }
+    editor.widget.focusNode.requestFocus();
+    final canPaste =
+        !editor.widget.readOnly &&
+        editor.clipboardStatus.value != ClipboardStatus.notPasteable;
+    final l10n = AppLocalizations.of(editor.context)!;
+    final modifier = Platform.isMacOS ? '⌘' : 'Ctrl+';
+    IdeMenuAction action(
+      String label,
+      String key,
+      bool enabled,
+      void Function(SelectionChangedCause) run,
+    ) => IdeMenuAction(
+      label,
+      keybinding: '$modifier$key',
+      enabled: enabled,
+      onSelected: () {
+        if (!editor.mounted) return;
+        editor.widget.focusNode.requestFocus();
+        run(SelectionChangedCause.toolbar);
+      },
+    );
+    await showIdeMenu(
+      editor.context,
+      position: position,
+      entries: [
+        action(l10n.commonCut, 'X', editor.cutEnabled, editor.cutSelection),
+        action(l10n.commonCopy, 'C', editor.copyEnabled, editor.copySelection),
+        action(l10n.commonPaste, 'V', canPaste, editor.pasteText),
+        const IdeMenuSeparator(),
+        action(
+          l10n.commonSelectAll,
+          'A',
+          controller.text.isNotEmpty,
+          editor.selectAll,
+        ),
+      ],
+    );
+  });
+  return const SizedBox.shrink();
+}
+
 class Chat extends StatefulWidget {
   const Chat(
     this.c, {
@@ -9,7 +63,9 @@ class Chat extends StatefulWidget {
     required this.onCloseContext,
     required this.onProject,
     required this.onFiles,
+    this.onOpenFile,
   });
+  final ValueChanged<String>? onOpenFile;
   final VoidCallback onFiles;
   final GlobalKey? historyKey;
   final ContextUsage? usage;
@@ -20,23 +76,13 @@ class Chat extends StatefulWidget {
   State<Chat> createState() => _ChatState();
 }
 
-class _ChatState extends State<Chat> {
+class _ChatState extends State<Chat> with TickerProviderStateMixin {
   Controller get c => widget.c;
   late final String id = c.selection;
-  late final input = TextEditingController(text: c.drafts[id]);
+  late final draft = c.drafts.putIfAbsent(id, ChatDraft.new);
+  late final input = TextEditingController(text: draft.text);
   late final feed = RemoteFeed(c);
   final focus = FocusNode();
-  EditDraft? editing;
-  void switchEdit(EditDraft? next) {
-    final previous = editing;
-    setState(() => editing = next);
-    if (previous != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        previous.dispose();
-      });
-    }
-    if (next == null) focus.requestFocus();
-  }
 
   List<String> picked = const [];
   void pick(List<String> replies) {
@@ -113,7 +159,7 @@ class _ChatState extends State<Chat> {
     c.addListener(feed.sync);
   }
 
-  final images = <Json>[];
+  List<Json> get images => draft.images;
   final mentions = <String>[];
   bool sending = false;
   int? ref;
@@ -122,9 +168,11 @@ class _ChatState extends State<Chat> {
   @override
   void dispose() {
     c.removeListener(feed.sync);
+    for (final layer in layers) {
+      layer.dispose();
+    }
     feed.dispose();
     focus.dispose();
-    editing?.dispose();
     input.dispose();
     super.dispose();
   }
@@ -135,8 +183,47 @@ class _ChatState extends State<Chat> {
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
-    c.drafts[id] = text;
+    saveText(text);
+  }
+
+  void saveText(String text) {
+    draft.text = text;
+    if (text.trim().isEmpty && images.isEmpty) draft.beforeIds = const [];
     retryId = null;
+  }
+
+  Future<void> editQueued(
+    String key,
+    List<(String, UserMessageItem)> queue,
+  ) async {
+    if (sending || c.selection != id) return;
+    final index = queue.indexWhere((entry) => entry.$1 == key);
+    final message = queue[index].$2;
+    setState(() => sending = true);
+    try {
+      final result = await c.act(LinkMethods.cancelQueued, {'id': key});
+      if (result['cancelled'] != true) return;
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+
+    // The host numbers the attachments again when it receives the edit.
+    var text = message.text;
+    for (final image in message.images) {
+      if (image.number case final number?) {
+        text = text.replaceAll(imageReference(number), '');
+      }
+      images.add({
+        'name': image.name ?? ui('图片'),
+        'type': image.mediaType,
+        'data': base64Encode(image.bytes),
+      });
+    }
+    draft.beforeIds = [for (final entry in queue.skip(index + 1)) entry.$1];
+    draft.text += text.trimRight();
+    if (!mounted || id != c.selection) return;
+    change(draft.text);
+    focus.requestFocus();
   }
 
   void mention(String path) {
@@ -150,21 +237,31 @@ class _ChatState extends State<Chat> {
     setState(() => sending = true);
     retryId ??= encodeKey(randomBytes(16));
     try {
-      await c.send(
+      final turn = await c.send(
         text,
         now: now,
-        images: images,
+        images: images.toList(),
         mentions: mentions.where((p) => text.contains('@$p')).toList(),
         ref: ref,
         requestId: retryId,
       );
-      c.drafts.remove(id);
+      final before = draft.beforeIds;
+      images.clear();
+      saveText('');
       if (mounted) {
-        change('');
+        input.clear();
         picked = const [];
-        images.clear();
         mentions.clear();
         ref = null;
+      }
+      if (!now && turn != null && mounted && c.selection == id) {
+        final queue = c.update?.queued ?? const [];
+        for (final key in before) {
+          final index = queue.indexWhere((entry) => entry['id'] == key);
+          if (index < 0) continue;
+          await c.act(LinkMethods.moveQueued, {'id': turn, 'index': index});
+          break;
+        }
       }
     } finally {
       if (mounted) setState(() => sending = false);
@@ -245,8 +342,160 @@ class _ChatState extends State<Chat> {
     }
   }
 
+  final layers = <_AgentLayer>[];
+  List<String> forwardPath = const [];
+
+  void openAgent(AgentItem agent) {
+    if (agent.id == null) return;
+    openPath([...?layers.lastOrNull?.feed.path, agent.id!]);
+  }
+
+  void openPath(List<String> path) {
+    final shown = layers.lastOrNull?.feed.path ?? const <String>[];
+    if (layers.lastOrNull?.leaving == true ||
+        id != c.selection ||
+        path.length <= shown.length ||
+        !listEquals(shown, path.sublist(0, shown.length))) {
+      return;
+    }
+    for (var depth = layers.length + 1; depth <= path.length; depth++) {
+      final child = SubagentFeed(feed, path.sublist(0, depth));
+      if (child.agent == null) {
+        child.dispose();
+        return;
+      }
+      final layer = _AgentLayer(child, this);
+      layers.add(layer);
+      layer.controller.forward(from: depth == path.length ? 0 : 1);
+    }
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) layers.lastOrNull?.backFocus.requestFocus();
+    });
+  }
+
+  bool back([int? depth]) {
+    final top = layers.lastOrNull;
+    if (top == null || top.leaving) return false;
+    final keep = depth ?? layers.length - 1;
+    if (forwardPath.length < top.feed.path.length ||
+        !listEquals(
+          forwardPath.sublist(0, top.feed.path.length),
+          top.feed.path,
+        )) {
+      forwardPath = top.feed.path;
+    }
+    for (final layer in layers.sublist(keep, layers.length - 1)) {
+      layer.dispose();
+    }
+    setState(() {
+      layers.removeRange(keep, layers.length - 1);
+      top.leaving = true;
+    });
+    top.controller.reverse().then((_) {
+      if (!mounted) return;
+      setState(() => layers.remove(top));
+      top.dispose();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) (layers.lastOrNull?.backFocus ?? focus).requestFocus();
+      });
+    });
+    return true;
+  }
+
+  bool forward() {
+    final shown = layers.lastOrNull?.feed.path ?? const <String>[];
+    if (forwardPath.length <= shown.length ||
+        !listEquals(shown, forwardPath.sublist(0, shown.length))) {
+      return false;
+    }
+    openPath(forwardPath.sublist(0, shown.length + 1));
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final missing = layers.indexWhere((layer) => layer.feed.agent == null);
+    if (missing >= 0 && !layers.last.leaving) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            missing < layers.length &&
+            layers[missing].feed.agent == null) {
+          back(missing);
+        }
+      });
+    }
+    final chat = MouseNavigation(
+      onBack: back,
+      onForward: forward,
+      child: CallbackShortcuts(
+        bindings: {
+          if (layers.isNotEmpty)
+            const SingleActivator(LogicalKeyboardKey.escape): back,
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ConversationLayer(
+              entrance: kAlwaysCompleteAnimation,
+              cover: layers.firstOrNull?.animation,
+              interactive: layers.isEmpty,
+              child: ExcludeFocus(
+                excluding: layers.isNotEmpty,
+                child: conversation(context),
+              ),
+            ),
+            for (final (index, layer) in layers.indexed)
+              ConversationLayer(
+                key: ObjectKey(layer),
+                entrance: layer.animation,
+                cover: index + 1 < layers.length
+                    ? layers[index + 1].animation
+                    : null,
+                interactive: layer == layers.last && !layer.leaving,
+                child: Column(
+                  children: [
+                    ValueListenableBuilder(
+                      valueListenable: layer.minimapRoom,
+                      builder: (_, room, _) => SubagentHeader(
+                        trail: [
+                          for (final page in layers.take(index + 1))
+                            page.feed.agent?.description ??
+                                AppLocalizations.of(context)!.chatSubagent,
+                        ],
+                        onBack: back,
+                        backFocusNode: layer.backFocus,
+                        maxContentWidth: ChatWidth.current.value,
+                        minimap: room,
+                      ),
+                    ),
+                    Expanded(
+                      child: ChatHistoryView(
+                        feed: layer.feed,
+                        underTitle: true,
+                        maxContentWidth: ChatWidth.current.value,
+                        minimap: ChatMinimap.enabled.value,
+                        minimapRoom: layer.minimapRoom,
+                        onOpenAgent: openAgent,
+                        onFindClosed: layer.backFocus.requestFocus,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    return RemoteFileLinks(
+      c,
+      onOpen: widget.onOpenFile,
+      onSave: (path) => guard(() => download(c, path)),
+      child: DefaultAssetBundle(bundle: _PanelAssets.instance, child: chat),
+    );
+  }
+
+  Widget conversation(BuildContext context) {
     final u = c.update;
     final summary = c.summary;
     if (summary != null && u?.session == summary.id && c.isUnread(summary)) {
@@ -270,7 +519,13 @@ class _ChatState extends State<Chat> {
         KernelOption(p.id, p.name, Codicons.folder, p.path),
     ];
     final current = projects.where((o) => o.id == c.project).firstOrNull;
-    final queue = u?.queued ?? [];
+    final queue = [
+      for (final entry in u?.queued ?? const [])
+        if (entry['id'] case final String key)
+          if (ChatCodec.decode(entry['item'])
+              case final UserMessageItem message)
+            (key, message),
+    ];
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: ChatWidth.current.value),
@@ -286,24 +541,19 @@ class _ChatState extends State<Chat> {
                       ? ChatHistoryView(
                           key: widget.historyKey,
                           collapseSummaries: true,
-                          preferDuration: true,
+                          inferDuration: true,
                           feed: feed,
+                          onOpenAgent: openAgent,
                           maxContentWidth: ChatWidth.current.value,
                           minimap: ChatMinimap.enabled.value,
-                          onEditMessage: (i) => switchEdit(EditDraft(c, i)),
-                          messageEditor: (i) {
-                            final draft = editing;
-                            if (draft == null ||
-                                draft.index != i ||
-                                !draft.current) {
-                              return null;
-                            }
-                            return InlineMessageEditor(
-                              draft,
-                              () => switchEdit(null),
-                              key: ObjectKey(draft),
-                            );
-                          },
+                          messageEditor: (index, close, tapRegion, scroll) =>
+                              InlineMessageEditor(
+                                controller: c,
+                                index: index,
+                                close: close,
+                                tapRegion: tapRegion,
+                                scroll: scroll,
+                              ),
                           onQuote: (text) => change(
                             '${input.text}> ${text.replaceAll('\n', '\n> ')}\n',
                           ),
@@ -437,7 +687,6 @@ class _ChatState extends State<Chat> {
                     ),
                   ],
                 ),
-              if (u?.live == true) const PixelLoader.subagent(),
               if (question != null)
                 ControlRow(
                   tileColor: Colors.amber.withAlpha(30),
@@ -451,35 +700,24 @@ class _ChatState extends State<Chat> {
                   ),
                 ),
               if (queue.isNotEmpty)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 110),
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final (i, q) in queue.indexed)
-                        ControlRow(
-                          title: label(
-                            clientEnglish
-                                ? 'Queued · ${map(q['item'])['text']}'
-                                : '排队 · ${map(q['item'])['text']}',
-                          ),
-                          trailing: menu(
-                            {
-                              'now': ui('立即发送'),
-                              if (i > 0) 'first': ui('移到队首'),
-                              'cancel': ui('取消排队'),
-                            },
-                            (v) => c.act(
-                              switch (v) {
-                                'now' => LinkMethods.sendQueuedNow,
-                                'first' => LinkMethods.moveQueued,
-                                _ => LinkMethods.cancelQueued,
-                              },
-                              {'id': q['id'], 'index': 0},
-                            ),
-                          ),
-                        ),
-                    ],
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: QueuePanel(
+                    stateKey: draft,
+                    messages: queue,
+                    onMove: (key, index) => guard(
+                      () => c.act(LinkMethods.moveQueued, {
+                        'id': key,
+                        'index': index,
+                      }),
+                    ),
+                    onEdit: (key) => guard(() => editQueued(key, queue)),
+                    onSendNow: (key) => guard(
+                      () => c.act(LinkMethods.sendQueuedNow, {'id': key}),
+                    ),
+                    onRemove: (key) => guard(
+                      () => c.act(LinkMethods.cancelQueued, {'id': key}),
+                    ),
                   ),
                 ),
               if (ref != null)
@@ -503,11 +741,17 @@ class _ChatState extends State<Chat> {
                           secondary: true,
                           onPressed: () => setState(() {
                             images.remove(image);
-                            retryId = null;
+                            saveText(input.text);
                           }),
                         ),
                     ],
                   ),
+                ),
+              if (u != null && u.tasks.isNotEmpty)
+                _BackgroundTasks(
+                  feed: feed,
+                  stateKey: draft,
+                  openPath: openPath,
                 ),
               if (u != null && u.changes.isNotEmpty)
                 Container(
@@ -621,14 +865,12 @@ class _ChatState extends State<Chat> {
                             return KeyEventResult.ignored;
                           },
                           child: TextField(
+                            contextMenuBuilder: _composerMenu,
                             readOnly: sending,
                             autofocus: true,
                             focusNode: focus,
                             controller: input,
-                            onChanged: (v) {
-                              c.drafts[id] = v;
-                              retryId = null;
-                            },
+                            onChanged: saveText,
                             minLines: 2,
                             scrollPadding: EdgeInsets.zero,
                             maxLines: 7,
@@ -789,6 +1031,25 @@ class RemoteFeed extends ChangeNotifier implements PagedChatFeed {
     }
   }
 
+  // A task may have started before the history window sent by the host.
+  Future<({AgentItem agent, List<String> path})?> findEarlierAgent(
+    KernelTask task,
+  ) async {
+    for (var page = 0; page < 10 && hasEarlierHistory; page++) {
+      if (_closed || !c.online || c.selection != _selection || loadingEarlier) {
+        break;
+      }
+      final previous = prependedCount;
+      await loadEarlier();
+      if (_closed || c.selection != _selection || prependedCount == previous) {
+        break;
+      }
+      final found = ChatSession.findTaskAgent(this, task);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
   RemoteFeed(this.c);
   final Controller c;
   List<Object?> wire = const [];
@@ -828,12 +1089,21 @@ class RemoteFeed extends ChangeNotifier implements PagedChatFeed {
   @override
   VoidCallback? moveToBackgroundAt(int index) => null;
   @override
+  VoidCallback? moveToBackgroundOf(String? id) => null;
+  @override
   VoidCallback? stopAt(int index) => switch (decoded[index]) {
-    AgentItem(:final id?) when live => () => guard(
-      () => c.act(LinkMethods.stopTask, {'agent': id}),
-    ),
+    AgentItem(:final id) => stopOf(id),
     _ => null,
   };
+  @override
+  VoidCallback? stopOf(String? id) {
+    if (id == null) return null;
+    final task = c.update?.tasks.where((t) => t.toolUseId == id).firstOrNull;
+    if (task == null ? !live : !task.stoppable || task.status != 'running') {
+      return null;
+    }
+    return () => guard(() => c.act(LinkMethods.stopTask, {'agent': id}));
+  }
 }
 
 Widget diffLines(List lines) => SelectableText.rich(
