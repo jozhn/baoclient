@@ -77,7 +77,8 @@ void main() {
   }
 
   setUp(() {
-    temp = Directory.systemTemp.createTempSync('linux update ');
+    // macOS puts its temporary directory under /var, a protected Linux path.
+    temp = Directory.current.createTempSync('linux update ');
     root = temp.createTempSync("BaoClient ' & ");
     package = File(p.join(temp.path, 'package.tar.gz'));
     commands = [];
