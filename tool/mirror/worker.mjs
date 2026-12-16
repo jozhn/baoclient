@@ -23,9 +23,17 @@ async function latestAsset(env, url, tag, name) {
     throw new Error('Invalid release manifest');
   }
   const [release] = releases;
+  if (!tag) {
+    tag = release.tag_name;
+    if (!/^v?\d+\.\d+\.\d+$/.test(tag)) throw new Error('Invalid release tag');
+    if (name !== 'SHA256SUMS.txt') {
+      if (!name.startsWith('BaoClient-')) return;
+      name = name.replace('BaoClient-', `BaoClient-${tag.replace(/^v/, '')}-`);
+    }
+  }
   if (release.tag_name !== tag) return;
   return release.assets.find(asset =>
-    asset.path === url.pathname.slice(1) && asset.name === name &&
+    asset.path === `releases/${tag}/${name}` && asset.name === name &&
     /^sha256:[0-9a-f]{64}$/.test(asset.digest) &&
     Number.isSafeInteger(asset.size) && asset.size >= 0);
 }
@@ -35,8 +43,8 @@ export default {
     const head = request.method === 'HEAD';
     if (!head && request.method !== 'GET') return error(405);
     const url = new URL(request.url);
-    const match = /^\/releases\/(v?\d+\.\d+\.\d+)\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
-    if (!match || (url.search && !/^\?sha256=[0-9a-f]{64}$/.test(url.search))) {
+    const match = /^\/(?:releases\/(v?\d+\.\d+\.\d+)|latest)\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
+    if (!match || (url.search && (!match[1] || !/^\?sha256=[0-9a-f]{64}$/.test(url.search)))) {
       return error(404);
     }
 

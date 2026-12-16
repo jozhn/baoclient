@@ -91,6 +91,50 @@ test('plain and hashed GET share one immutable full response, even with Range', 
   }
 });
 
+test('latest links follow the current manifest and reuse the versioned cache', async t => {
+  const m = setup(t);
+  const latest = '/latest/BaoClient-windows-x64-setup.exe';
+  const response = await m.fetch(latest);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('content-disposition'), `attachment; filename="${name}"`);
+  assert.equal(await response.text(), 'data');
+  await m.flush();
+  assert.equal(await (await m.fetch(hashed)).text(), 'data');
+  assert.deepEqual(m.gets, [m.asset.path]);
+  assert.equal(m.puts[0].key.url, origin + hashed);
+
+  m.release.tag_name = '2.0.0';
+  m.asset.name = 'BaoClient-2.0.0-windows-x64-setup.exe';
+  m.asset.path = `releases/2.0.0/${m.asset.name}`;
+  m.asset.digest = `sha256:${'cd'.repeat(32)}`;
+  m.object = () => ({ body: new Response('next').body, size: 4 });
+  const next = await m.fetch(latest);
+  assert.equal(await next.text(), 'next');
+  assert.equal(next.headers.get('content-disposition'), `attachment; filename="${m.asset.name}"`);
+  assert.equal(next.headers.get('cache-control'), 'no-store');
+  assert.equal((await m.fetch(path)).status, 404);
+  assert.equal(m.gets.at(-1), m.asset.path);
+  await m.flush();
+});
+
+test('latest checksums support HEAD and unlisted aliases never reach storage', async t => {
+  const m = setup(t);
+  for (const url of ['/latest/unlisted.exe', `/latest/${name}`, '/latest/BaoClient-other.zip',
+    '/latest/BaoClient-windows-x64-setup.exe?sha256=' + hash, '/latest/extra/file']) {
+    assert.equal((await m.fetch(url)).status, 404);
+  }
+  m.asset.name = 'SHA256SUMS.txt';
+  assert.equal((await m.fetch('/latest/SHA256SUMS.txt')).status, 404);
+  assert.deepEqual(m.gets, []);
+  m.asset.path = `releases/${tag}/SHA256SUMS.txt`;
+  const response = await m.fetch('/latest/SHA256SUMS.txt', { method: 'HEAD' });
+  assert.equal(response.status, 200);
+  assert.equal(response.body, null);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(m.gets, [m.asset.path]);
+});
+
 test('a new manifest invalidates the previous digest before cache lookup', async t => {
   const m = setup(t);
   assert.equal(await (await m.fetch(hashed)).text(), 'data');
