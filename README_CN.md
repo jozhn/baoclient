@@ -6,7 +6,7 @@
 
 在工作站上启动编程任务，出门后用笔记本打开 BaoClient，就能继续提问、处理权限请求、查看智能体改过的文件，决定哪些修改要保留。项目、智能体和模型配置都留在工作站上。
 
-**[下载 v0.1.2](#下载-baoclient)** · [配对两台电脑](#配对两台电脑) · [审查变更](#审查变更) · [从源码构建](#从源码构建) · [下载 BaoCode](https://baocode.dev/zh/download)
+**[下载最新版](#下载-baoclient)** · [配对两台电脑](#配对两台电脑) · [审查变更](#审查变更) · [从源码构建](#从源码构建) · [下载 BaoCode](https://baocode.dev/zh/download)
 
 ![浅色主题下的 BaoClient。左侧是项目和会话，中间讨论累计爬升的计算，右侧打开了远端的 TypeScript 文件。](docs/screenshots/workspace-zh.png)
 
@@ -14,19 +14,19 @@
 
 ## 下载 BaoClient
 
-在控制端安装 BaoClient。被控端需要运行 [BaoCode](https://baocode.dev/zh/download)。下表通过 Cloudflare 镜像提供下载。如果下载失败，可改用 [GitHub Releases](https://github.com/jozhn/baoclient/releases/latest)。
+在控制端安装 BaoClient。被控端需要运行 [BaoCode](https://baocode.dev/zh/download)。下表中的链接通过 Cloudflare 镜像下载最新稳定版。如果下载失败，可改用 [GitHub Releases](https://github.com/jozhn/baoclient/releases/latest)。
 
 | 系统 | 安装包 | 压缩包 |
 | --- | --- | --- |
-| Windows x64 | [安装程序](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-windows-x64-setup.exe) | [便携版 ZIP](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-windows-x64-portable.zip) |
-| Windows ARM64 | [安装程序](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-windows-arm64-setup.exe) | [便携版 ZIP](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-windows-arm64-portable.zip) |
-| macOS · Apple 芯片和 Intel | [通用版 DMG](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-macos-universal.dmg) | [应用 ZIP](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-macos-universal.zip) |
-| Linux x64 | [DEB](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-linux-amd64.deb) | [tar.gz](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-linux-amd64.tar.gz) |
-| Linux ARM64 | [DEB](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-linux-arm64.deb) | [tar.gz](https://dl.bytegame.net/releases/v0.1.2/BaoClient-0.1.2-linux-arm64.tar.gz) |
+| Windows x64 | [安装程序](https://dl.bytegame.net/latest/BaoClient-windows-x64-setup.exe) | [便携版 ZIP](https://dl.bytegame.net/latest/BaoClient-windows-x64-portable.zip) |
+| Windows ARM64 | [安装程序](https://dl.bytegame.net/latest/BaoClient-windows-arm64-setup.exe) | [便携版 ZIP](https://dl.bytegame.net/latest/BaoClient-windows-arm64-portable.zip) |
+| macOS · Apple 芯片和 Intel | [通用版 DMG](https://dl.bytegame.net/latest/BaoClient-macos-universal.dmg) | [应用 ZIP](https://dl.bytegame.net/latest/BaoClient-macos-universal.zip) |
+| Linux x64 | [DEB](https://dl.bytegame.net/latest/BaoClient-linux-amd64.deb) | [tar.gz](https://dl.bytegame.net/latest/BaoClient-linux-amd64.tar.gz) |
+| Linux ARM64 | [DEB](https://dl.bytegame.net/latest/BaoClient-linux-arm64.deb) | [tar.gz](https://dl.bytegame.net/latest/BaoClient-linux-arm64.tar.gz) |
 
 多数 Intel 和 AMD 电脑选 **x64**。Windows 便携版请完整解压后运行 `BaoClient.exe`。Mac 上打开 DMG，拖入「应用程序」。Debian 和 Ubuntu 用户可直接选择 DEB。
 
-**v0.1.2** · [更新说明](https://github.com/jozhn/baoclient/releases/tag/v0.1.2) · [SHA-256 校验文件](https://dl.bytegame.net/releases/v0.1.2/SHA256SUMS.txt)
+[最新版更新说明](https://github.com/jozhn/baoclient/releases/latest) · [SHA-256 校验文件](https://dl.bytegame.net/latest/SHA256SUMS.txt) · [历史版本](https://github.com/jozhn/baoclient/releases)
 
 Windows 和 Linux 安装包未签名。macOS 应用使用临时签名，未经 Apple 公证。首次打开时，系统可能提示无法验证开发者。
 
