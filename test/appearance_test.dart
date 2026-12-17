@@ -22,6 +22,14 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('fresh Windows profiles use BaoCode editor font size', (
+    tester,
+  ) async {
+    final store = LinkStore(File('unused'), LinkIdentity.generate());
+    expect(store.codeSize, 14);
+    expect(store.codeSize, CodeFont.defaultSize);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   test('migrate, apply, and reload BaoCode appearance values', () async {
     final dir = Directory.systemTemp.createTempSync('bao-appearance-');
     addTearDown(() => dir.deleteSync(recursive: true));

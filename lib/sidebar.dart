@@ -131,6 +131,63 @@ Widget _groupHeader(
   );
 }
 
+String? _sessionHoverModel(Controller c, SessionSummary s) {
+  final update = c.update;
+  final choice = update != null && update.session == s.id
+      ? update.choices.where((ch) => ch.kind == 'model').firstOrNull
+      : null;
+  final id = choice?.selected ?? s.model;
+  if (id == null || id.trim().isEmpty) return null;
+  final option = choice?.options.where((o) => o.id == id).firstOrNull;
+  if (option == null || option.label.trim().isEmpty) return id;
+  return [?option.groupLabel, option.label].join(' · ');
+}
+
+Widget _sessionHover(
+  Controller c,
+  SessionSummary s,
+  AppLocalizations l10n,
+  String title,
+) {
+  final path = c.state?.projects
+      .where((p) => p.id == s.project)
+      .firstOrNull
+      ?.path;
+  final status = switch (_sidebarStatus(c, s)) {
+    ThreadStatus.needsInput => l10n.sidebarNeedsInput,
+    ThreadStatus.running => l10n.sidebarRunning,
+    ThreadStatus.unread => l10n.sidebarUnread,
+    ThreadStatus.idle => null,
+  };
+  final faint = TextStyle(color: AppColors.textMuted, fontSize: 12);
+  return ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 360),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 2),
+        if (path != null && path.isNotEmpty) Text(path, style: faint),
+        if (_sessionHoverModel(c, s) case final model?)
+          Text(
+            l10n.sidebarHoverModel(model),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: faint,
+          ),
+        Text(
+          [
+            ?status,
+            relativeTime(s.updatedAt, DateTime.now(), l10n),
+          ].join(' · '),
+          style: faint,
+        ),
+      ],
+    ),
+  );
+}
+
 Widget _sessionRow(
   Controller c,
   SessionSummary s,
@@ -144,17 +201,22 @@ Widget _sessionRow(
   final title = s.title.isEmpty ? l10n.agentUntitled : s.title;
   final time = relativeTime(s.updatedAt, DateTime.now(), l10n);
   final pin = s.pinned ? l10n.sidebarUnpin : l10n.sidebarPin;
+  // Link keeps a temporary new-* id after the session gets its own alias.
+  final sessionId = s.alias ?? s.id;
   return menu(
     {
-      'rename': ui('重命名'),
-      'pin': pin,
+      'rename': l10n.commonRename,
+      (s.pinned ? 'unpin' : 'pin'): pin,
       'archive': l10n.sidebarArchive,
+      if (sessionId.trim().isNotEmpty && !sessionId.startsWith('new-'))
+        'copy': l10n.sidebarCopySessionId,
       'delete': ui('删除'),
     },
-    onAction,
+    (action) => action == 'copy'
+        ? Clipboard.setData(ClipboardData(text: sessionId))
+        : onAction(action),
     key: ValueKey('session-${s.id}'),
     row: (popup) => IdeListRow(
-      tooltip: '$title · $time',
       selected: selected,
       keepSelectionActive: true,
       onTap: onOpen,
@@ -165,6 +227,12 @@ Widget _sessionRow(
             : hover
             ? IdeListColors.hoverForeground
             : IdeListColors.foreground;
+        Widget withHover(Widget child) => popup.isOpen
+            ? child
+            : Sidebar.rowHover(
+                content: (_) => _sessionHover(c, s, l10n, title),
+                child: Align(alignment: Alignment.centerLeft, child: child),
+              );
         return Padding(
           padding: const EdgeInsets.only(left: 8, right: 6),
           child: Row(
@@ -182,35 +250,37 @@ Widget _sessionRow(
               ),
               const SizedBox(width: 6),
               Expanded(
-                child: Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(text: title),
-                      if (projectName != null)
-                        TextSpan(
-                          text: '  $projectName',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: selected ? color : AppColors.textFaint,
-                            fontWeight: FontWeight.normal,
+                child: withHover(
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(text: title),
+                        if (projectName != null)
+                          TextSpan(
+                            text: '  $projectName',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: selected ? color : AppColors.textFaint,
+                              fontWeight: FontWeight.normal,
+                            ),
                           ),
-                        ),
-                    ],
-                  ),
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  strutStyle: const StrutStyle(
-                    fontSize: 12.5,
-                    height: 1.4,
-                    forceStrutHeight: true,
-                  ),
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: color,
-                    fontWeight: status == ThreadStatus.unread
-                        ? FontWeight.w600
-                        : FontWeight.normal,
+                      ],
+                    ),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    strutStyle: const StrutStyle(
+                      fontSize: 12.5,
+                      height: 1.4,
+                      forceStrutHeight: true,
+                    ),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: color,
+                      fontWeight: status == ThreadStatus.unread
+                          ? FontWeight.w600
+                          : FontWeight.normal,
+                    ),
                   ),
                 ),
               ),
@@ -274,7 +344,7 @@ Widget _agentsBar(
             ),
           ),
         ),
-        _attentionButton(context, c, open),
+        _attentionButton(c, open),
         if (toggleAll != null)
           Padding(
             padding: const EdgeInsets.only(right: 2),
@@ -343,109 +413,31 @@ Widget _agentsBar(
   );
 }
 
-Widget _attentionButton(
-  BuildContext context,
-  Controller c,
-  ValueChanged<SessionSummary> open,
-) {
-  final l10n = AppLocalizations.of(context)!;
+Widget _attentionButton(Controller c, ValueChanged<SessionSummary> open) {
   final sessions = c.state!.sessions;
-  final waiting = sessions.any((s) => s.status == LinkSessionStatus.needsInput);
-  final unread = sessions.any(c.isUnread);
   return SidebarAttentionButton.remote(
-    badge: waiting
+    badge: sessions.any((s) => s.status == LinkSessionStatus.needsInput)
         ? ThreadStatus.needsInput
-        : unread
+        : sessions.any((s) => _sidebarStatus(c, s) == ThreadStatus.unread)
         ? ThreadStatus.unread
         : null,
-    popover: (close) {
-      final now = DateTime.now();
-      final projects = {for (final p in c.state!.projects) p.id: p.name};
-      final active = <SessionSummary>[], recent = <SessionSummary>[];
-      for (final s in sessions) {
-        if (_sidebarStatus(c, s) != ThreadStatus.idle) {
-          active.add(s);
-        } else if (s.pinned ||
-            now.difference(s.updatedAt) <= sidebarAttentionColdStartWindow) {
-          recent.add(s);
-        }
-      }
-      const order = [
-        ThreadStatus.needsInput,
-        ThreadStatus.unread,
-        ThreadStatus.running,
-      ];
-      int rank(SessionSummary s) => order.indexOf(_sidebarStatus(c, s));
-      int newest(SessionSummary a, SessionSummary b) =>
-          b.updatedAt.compareTo(a.updatedAt);
-      active.sort(
-        (a, b) =>
-            rank(a) == rank(b) ? newest(a, b) : rank(a).compareTo(rank(b)),
-      );
-      recent.sort(newest);
-      return Container(
-        key: sidebarAttentionPopoverKey,
-        width: 312,
-        constraints: const BoxConstraints(maxHeight: 420),
-        decoration: BoxDecoration(
-          color: themeColors['menu.background'],
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: themeColors['menu.border']),
-          boxShadow: [
-            BoxShadow(
-              color: themeColors['widget.shadow'],
-              blurRadius: 24,
-              offset: const Offset(0, 8),
+    collect: (now) {
+      final projects = {for (final p in c.state!.projects) p.id: p};
+      return collectAgentAttention(
+        [
+          for (final s in sessions)
+            _RemoteAgent(
+              s,
+              Project(projects[s.project]?.name ?? s.project, s.project),
+              _sidebarStatus(c, s),
             ),
-          ],
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (unread)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: IdeButton(
-                    label: l10n.sidebarAttentionMarkAllRead,
-                    secondary: true,
-                    onPressed: () {
-                      close();
-                      c.markAllViewed();
-                    },
-                  ),
-                ),
-              if (active.isEmpty && recent.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    l10n.sidebarAttentionEmpty,
-                    style: small,
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              for (final s in [
-                ...active,
-                ...recent.take(sidebarAttentionMaxRecent),
-              ])
-                ControlRow(
-                  leading: StatusIndicator(_sidebarStatus(c, s)),
-                  title: label(s.title.isEmpty ? l10n.agentUntitled : s.title),
-                  subtitle: label(projects[s.project] ?? s.project),
-                  trailing: Text(
-                    relativeTime(s.updatedAt, now, l10n),
-                    style: TextStyle(color: AppColors.textFaint, fontSize: 11),
-                  ),
-                  onTap: () {
-                    close();
-                    open(s);
-                  },
-                ),
-            ],
-          ),
-        ),
+        ],
+        now: now,
+        isPinned: (agent) => agent.session.pinned,
+        isPinnedProject: (project) => projects[project.path]?.pinned == true,
       );
     },
+    markAllRead: c.markAllViewed,
+    onRemoteSelect: (agent) => open((agent as _RemoteAgent).session),
   );
 }

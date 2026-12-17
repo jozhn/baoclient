@@ -28,7 +28,6 @@ dependencies:
   file_selector: ^1.0.3
   image: ^4.13.1
   zxing2: ^0.2.4
-  diff_match_patch: ^0.4.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -144,11 +144,21 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 20));
         }
         expect(map(c.items.single)['text'], 'hi');
-        await c.connect(key.id, retry: true);
+        final previous = desktop;
+        await previous.close();
+        for (var i = 0; i < 200; i++) {
+          if (desktop != previous && c.online && c.update?.session == 's') {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(desktop, isNot(same(previous)));
         expect(c.online, isTrue, reason: c.error);
+        expect(c.update?.session, 's');
         await desktop.emit(LinkEvents.unpaired);
         await Future<void>.delayed(const Duration(milliseconds: 100));
         expect(c.online, isFalse);
+        expect(c.retryIn, isNull);
         expect(c.session, isNull);
       },
       skip: indirect && binary == null

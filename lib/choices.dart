@@ -1,5 +1,13 @@
 part of 'main.dart';
 
+// The picker leaves focus in its editor. Give it the key before Enter
+// sends a draft or Esc cancels an inline edit.
+FocusNode _composerFocus(TextEditingController input) => FocusNode(
+  onKeyEvent: (_, event) => input.value.composing.isCollapsed
+      ? FloatingRegistry.handleKey(event) ?? KeyEventResult.ignored
+      : KeyEventResult.ignored,
+);
+
 /// Keep Link option IDs unchanged. The desktop sends display strings in
 /// its own language, so translate known choices at the rendering boundary.
 class RemoteChoices extends StatelessWidget {

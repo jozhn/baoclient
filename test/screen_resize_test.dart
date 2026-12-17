@@ -1,13 +1,151 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:bao_link/bao_link_io.dart';
+import 'package:bao_screen/bao_screen.dart';
 import 'package:baoclient/screen.dart';
+import 'package:baocode/ide/ide_menu.dart';
+import 'package:baocode/ide/ide_switch.dart';
+import 'package:baocode/l10n/app_localizations.dart';
+import 'package:baocode/theme/ui_zoom.dart';
 import 'package:baocode/workspace/window_header/window_buttons.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _ScreenPeer extends Fake implements LinkPeer {
+  final channel = _ScreenChannel();
+
+  @override
+  Future<LinkChannel> openChannel(
+    String method, [
+    Map<String, Object?> params = const {},
+    Duration timeout = const Duration(seconds: 30),
+  ]) async => channel;
+}
+
+class _ScreenChannel extends Fake implements LinkChannel {
+  final frames = StreamController<Uint8List>();
+  final sent = <Uint8List>[];
+
+  @override
+  Map<String, Object?> get handshake => {
+    'canControl': true,
+    'displays': [
+      for (var id = 0; id < 2; id++) {'id': id, 'name': 'Monitor $id'},
+    ],
+  };
+
+  @override
+  Stream<Uint8List> get incoming => frames.stream;
+  @override
+  Future<void> sendRaw(Uint8List message) async => sent.add(message);
+  @override
+  Future<void> close() async => frames.close();
+}
+
 void main() {
+  testWidgets('zoomed caption ends at display menu and menu keys stay local', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    const window = MethodChannel('baocode/window');
+    const viewer = MethodChannel(BaoScreenChannels.control);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMessageHandler(
+      BaoScreenChannels.decodeFrame,
+      (_) async => null,
+    );
+    final peer = _ScreenPeer();
+    List<int>? bounds;
+    messenger.setMockMethodCallHandler(window, (call) async {
+      if (call.method == 'screenCaption') bounds = call.arguments as List<int>;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(
+      viewer,
+      (call) async => call.method == 'createViewer'
+          ? {'viewerId': 1, 'textureId': 2}
+          : null,
+    );
+    try {
+      const zoom = 1.25;
+      const ratio = 1.5;
+      tester.view.devicePixelRatio = ratio;
+      tester.view.physicalSize = const Size(1500, 900);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          builder: (context, child) => MediaQuery(
+            data: UiZoom.zoomed(MediaQuery.of(context), zoom),
+            child: UiZoom(scale: zoom, child: child),
+          ),
+          home: ScreenView(peer, notify: (_) {}),
+        ),
+      );
+      peer.channel.frames.add(
+        ScreenProtocol.encode(
+          VideoFramePacket(
+            seq: 1,
+            tsMs: 0,
+            flags: 0,
+            width: 800,
+            height: 600,
+            displayId: 0,
+            nalBytes: Uint8List(1),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final menu = find.byType(IdeMenuButton);
+      final drag = find.byWidgetPredicate(
+        (w) =>
+            w is GestureDetector &&
+            w.onPanStart != null &&
+            w.onDoubleTap != null,
+      );
+      final start = tester.getTopLeft(drag) * ratio;
+      final end = tester.getBottomRight(drag) * ratio;
+      expect(bounds, [
+        start.dx.ceil(),
+        start.dy.ceil(),
+        end.dx.floor(),
+        end.dy.floor(),
+      ]);
+      expect(bounds![2], (tester.getTopLeft(menu).dx * ratio).floor());
+
+      await tester.tap(find.byType(IdeSwitch));
+      await tester.pumpAndSettle();
+      expect(tester.widget<IdeSwitch>(find.byType(IdeSwitch)).value, isTrue);
+      peer.channel.sent.clear();
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.keyA,
+        physicalKey: PhysicalKeyboardKey.keyA,
+      );
+      expect(peer.channel.sent, hasLength(2));
+      peer.channel.sent.clear();
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('Monitor 1'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.end);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      final packet =
+          ScreenProtocol.decode(peer.channel.sent.single) as StreamConfigPacket;
+      expect(packet.config.displayId, 1);
+      expect(packet.config.forceIdr, isTrue);
+      expect(tester.widget<IdeSwitch>(find.byType(IdeSwitch)).value, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    } finally {
+      tester.view.reset();
+      messenger.setMockMethodCallHandler(window, null);
+      messenger.setMockMethodCallHandler(viewer, null);
+      messenger.setMockMessageHandler(BaoScreenChannels.decodeFrame, null);
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets(
     'screen title moves, maximizes and keeps window controls separate',
     (tester) async {

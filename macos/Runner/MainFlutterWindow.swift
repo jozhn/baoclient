@@ -1,5 +1,128 @@
 import Cocoa
 import FlutterMacOS
+import ImageIO
+
+private enum ClipboardImages {
+  static let formats: [NSPasteboard.PasteboardType] = [
+    .init("com.compuserve.gif"), .init("org.webmproject.webp"), .png, .init("public.jpeg"), .tiff,
+  ]
+  static let limit = 8 * 1024 * 1024
+  enum Failure: Error { case tooLarge }
+
+  static func mime(_ data: Data) -> String? {
+    if data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) { return "image/png" }
+    if data.starts(with: [255, 216, 255]) { return "image/jpeg" }
+    if data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8) { return "image/gif" }
+    if data.starts(with: "RIFF".utf8) && data.dropFirst(8).starts(with: "WEBP".utf8) {
+      return "image/webp"
+    }
+    return nil
+  }
+
+  static func read(_ board: NSPasteboard) throws -> [[String: Any]] {
+    var images: [[String: Any]] = []
+    var remaining = 32 * 1024 * 1024
+    func append(_ data: Data, type: String, name: String? = nil) throws {
+      guard data.count <= min(limit, remaining) else { throw Failure.tooLarge }
+      var image: [String: Any] = ["bytes": FlutterStandardTypedData(bytes: data), "type": type]
+      image["name"] = name
+      images.append(image)
+      remaining -= data.count
+    }
+
+    // Finder also publishes filenames as text and may include preview images.
+    if board.availableType(from: [.fileURL]) != nil {
+      for item in board.pasteboardItems ?? [] {
+        guard let value = item.string(forType: .fileURL), let url = URL(string: value),
+              url.isFileURL, ["", "localhost"].contains(url.host?.lowercased() ?? ""),
+              let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              info.isRegularFile == true, let size = info.fileSize, size >= 12,
+              let file = try? FileHandle(forReadingFrom: url) else { continue }
+        defer { try? file.close() }
+        guard let header = try? file.read(upToCount: 12), let type = mime(header) else { continue }
+        guard size <= min(limit, remaining) else { throw Failure.tooLarge }
+        try? file.seek(toOffset: 0)
+        guard let data = try? file.read(upToCount: size + 1), data.count == size else { continue }
+        try append(data, type: type, name: url.lastPathComponent)
+      }
+      return images
+    }
+
+    // Spreadsheet selections can include a bitmap alongside the text.
+    guard board.availableType(from: [.string]) == nil,
+          let format = board.availableType(from: formats),
+          let data = board.data(forType: format) else { return [] }
+    if format == .tiff {
+      // A screenshot's uncompressed TIFF can be much larger than its PNG.
+      guard data.count <= 64 * 1024 * 1024 else { throw Failure.tooLarge }
+      guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = info[kCGImagePropertyPixelWidth] as? Int,
+            let height = info[kCGImagePropertyPixelHeight] as? Int,
+            width > 0, height > 0 else { return [] }
+      guard width <= 16_777_216 / height else { throw Failure.tooLarge }
+      guard let bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil),
+            let png = NSBitmapImageRep(cgImage: bitmap).representation(using: .png, properties: [:])
+      else { return [] }
+      try append(png, type: "image/png")
+    } else if let type = mime(data) {
+      try append(data, type: type)
+    }
+    return images
+  }
+}
+
+private final class ContextMenu: NSMenu {
+  private var answer: FlutterResult?
+  // AppKit may send the action after tracking ends. Item targets are weak.
+  private var keepAlive: ContextMenu?
+
+  init(items: [[String: Any]], answer: @escaping FlutterResult) {
+    self.answer = answer
+    super.init(title: "")
+    autoenablesItems = false
+    for item in items {
+      if item["separator"] as? Bool == true {
+        addItem(.separator())
+        continue
+      }
+      guard let id = item["id"] as? String, let label = item["label"] as? String else { continue }
+      let row = NSMenuItem(title: label, action: #selector(choose(_:)),
+                           keyEquivalent: item["key"] as? String ?? "")
+      row.keyEquivalentModifierMask = .command
+      row.target = self
+      row.representedObject = id
+      row.isEnabled = item["enabled"] as? Bool ?? true
+      addItem(row)
+    }
+  }
+
+  required init(coder: NSCoder) {
+    super.init(coder: coder)
+  }
+
+  func show(at point: NSPoint, in view: NSView) {
+    keepAlive = self
+    if numberOfItems > 0 && popUp(positioning: nil, at: point, in: view) {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+        self?.finish(nil)
+      }
+    } else {
+      finish(nil)
+    }
+  }
+
+  @objc private func choose(_ sender: NSMenuItem) {
+    finish(sender.representedObject as? String)
+  }
+
+  private func finish(_ id: String?) {
+    let result = answer
+    answer = nil
+    keepAlive = nil
+    result?(id)
+  }
+}
 
 class MainFlutterWindow: NSWindow {
   private var appearanceChannel: FlutterMethodChannel?
@@ -34,13 +157,40 @@ class MainFlutterWindow: NSWindow {
     }
     appearanceChannel = FlutterMethodChannel(
       name: "baocode/window", binaryMessenger: flutterViewController.engine.binaryMessenger)
-    appearanceChannel?.setMethodCallHandler { [weak self, weak content] call, result in
+    appearanceChannel?.setMethodCallHandler { [weak self, weak content, weak flutterViewController] call, result in
+      if call.method == "showContextMenu" {
+        guard let args = call.arguments as? [String: Any],
+              let items = args["items"] as? [[String: Any]],
+              let x = args["x"] as? Double, let y = args["y"] as? Double,
+              x.isFinite, y.isFinite, let view = flutterViewController?.view,
+              view.window?.isVisible == true else {
+          result(nil)
+          return
+        }
+        let point = NSPoint(x: view.bounds.minX + x,
+                            y: view.isFlipped ? view.bounds.minY + y : view.bounds.maxY - y)
+        ContextMenu(items: items, answer: result).show(at: point, in: view)
+        return
+      }
       if call.method == "installUpdate", let path = call.arguments as? String {
         AppUpdate.install(archive: URL(fileURLWithPath: path), result: result)
         return
       }
       if call.method == "waitForPreviousInstance" {
         AppUpdate.waitForPreviousInstance(result)
+        return
+      }
+      if call.method == "canPaste" {
+        let types: [NSPasteboard.PasteboardType] = [.string, .fileURL] + ClipboardImages.formats
+        result(NSPasteboard.general.availableType(from: types) != nil)
+        return
+      }
+      if call.method == "readPasteboardImages" {
+        do {
+          result(try ClipboardImages.read(.general))
+        } catch {
+          result(FlutterError(code: "image_too_large", message: "Clipboard image limit exceeded", details: nil))
+        }
         return
       }
       if call.method == "writePasteboardImage",

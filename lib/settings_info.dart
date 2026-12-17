@@ -53,8 +53,11 @@ extension _InfoPages on _SettingsViewState {
                       ),
                       Text(
                         '${tr("版本", "Version")} $appVersion ($buildNumber)',
-                        style: SettingsText.description.copyWith(
+                        style: TextStyle(
                           color: AppColors.textFaint,
+                          fontSize: 12,
+                          fontFamily: AppFonts.mono,
+                          fontFamilyFallback: AppFonts.monoFallbacks,
                         ),
                       ),
                     ],
@@ -106,7 +109,13 @@ extension _InfoPages on _SettingsViewState {
             ),
             SettingsRow(
               label: tr('设备 ID', 'Device ID'),
-              below: [SelectableText(prefs.key.id, style: SettingsText.path)],
+              below: [
+                SelectableText(
+                  prefs.key.id,
+                  style: SettingsText.path,
+                  contextMenuBuilder: ideInputMenu,
+                ),
+              ],
               trailing: IdeButton(
                 label: tr('复制', 'Copy'),
                 icon: Codicons.copy,
@@ -215,6 +224,7 @@ extension _InfoPages on _SettingsViewState {
                             '',
                           ),
                     style: SettingsText.description,
+                    contextMenuBuilder: ideInputMenu,
                   ),
                 ),
               ],

@@ -9,12 +9,14 @@ class ControlRow extends StatelessWidget {
     this.leading,
     this.trailing,
     this.onTap,
+    this.onContextMenu,
     this.selected = false,
     this.tileColor,
   });
   final Widget title;
   final Widget? subtitle, leading, trailing;
   final VoidCallback? onTap;
+  final ValueChanged<Offset>? onContextMenu;
   final bool selected;
   final Color? tileColor;
   @override
@@ -25,6 +27,7 @@ class ControlRow extends StatelessWidget {
       selected: selected,
       keepSelectionActive: true,
       onTap: onTap,
+      onContextMenu: onContextMenu,
       builder: (_, hover) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 7),
         child: Row(
@@ -35,10 +38,9 @@ class ControlRow extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  DefaultTextStyle(
+                  DefaultTextStyle.merge(
                     style: TextStyle(
                       fontSize: 12.5,
-                      fontFamily: 'Segoe UI',
                       color: hover
                           ? IdeListColors.hoverForeground
                           : AppColors.text,
@@ -48,10 +50,9 @@ class ControlRow extends StatelessWidget {
                     child: title,
                   ),
                   if (subtitle != null)
-                    DefaultTextStyle(
+                    DefaultTextStyle.merge(
                       style: TextStyle(
                         fontSize: 11.5,
-                        fontFamily: 'Segoe UI',
                         color: AppColors.textMuted,
                       ),
                       maxLines: 1,
@@ -100,7 +101,7 @@ Widget checkRow({
       if (subtitle != null)
         Padding(
           padding: const EdgeInsets.only(left: 23),
-          child: DefaultTextStyle(
+          child: DefaultTextStyle.merge(
             style: small.copyWith(color: AppColors.textMuted),
             child: subtitle,
           ),

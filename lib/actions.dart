@@ -1,39 +1,36 @@
 part of 'main.dart';
 
 IconData? menuIcon(String action) => switch (action) {
-  'new' => Codicons.add,
-  'rename' || 'bot' || 'group' => Codicons.edit,
-  'pin' => Codicons.pin,
-  'copy' => Codicons.copy,
-  'save' => Codicons.desktopDownload,
-  'archive' => Codicons.archive,
-  'delete' || 'clear' => Codicons.trash,
-  'hide' => Codicons.close,
+  'new' => Icons.add_rounded,
+  'rename' => Icons.edit_outlined,
+  'bot' => Codicons.hubot,
+  'group' => Codicons.organization,
+  'pin' => Icons.push_pin_outlined,
+  'unpin' => Icons.push_pin,
+  'copy' => Icons.content_copy_rounded,
+  'archive' => Icons.inventory_2_outlined,
+  'delete' || 'clear' => Icons.delete_outline_rounded,
+  'hide' => Icons.visibility_off_outlined,
   'me' => Codicons.account,
   'memory' => Codicons.book,
-  'light' => Codicons.lightbulb,
-  'dark' => Codicons.colorMode,
-  'keep' => Codicons.check,
-  'undo' => Codicons.discard,
   _ => null,
 };
 
 List<SidebarMenuItem> menuItems(
   Map<String, String> items,
-  Future<void> Function(String) onSelect, {
-  String? checked,
-}) => [
+  Future<void> Function(String) onSelect,
+) => [
   for (final e in items.entries) ...[
-    if (e.key != items.keys.first &&
-        (['hide', 'clear'].contains(e.key) ||
-            e.key == 'delete' && !items.containsKey('clear')))
+    if (e.key == 'clear' ||
+        e.key == 'delete' &&
+            !items.containsKey('archive') &&
+            !items.containsKey('clear'))
       const SidebarMenuItem.divider(),
     SidebarMenuItem(
       e.value,
       icon: menuIcon(e.key),
-      checked: e.key == checked,
       destructive: ['delete', 'clear'].contains(e.key),
-      onSelected: () => guard(() => onSelect(e.key)),
+      onSelected: () => guard(() => onSelect(e.key == 'unpin' ? 'pin' : e.key)),
     ),
   ],
 ];
@@ -41,26 +38,75 @@ List<SidebarMenuItem> menuItems(
 Widget menu(
   Map<String, String> items,
   Future<void> Function(String) onSelect, {
-  String? checked,
   Widget Function(SidebarMenuState)? row,
-  Widget? trigger,
   Key? key,
 }) => SidebarMenu(
   key: key,
-  items: () => menuItems(items, onSelect, checked: checked),
+  items: () => menuItems(items, onSelect),
   builder: (_, popup) => GestureDetector(
     behavior: HitTestBehavior.opaque,
     onSecondaryTapUp: (d) => popup.open(d.globalPosition),
     onTap: row == null ? popup.open : null,
     child:
         row?.call(popup) ??
-        trigger ??
         const SizedBox.square(
           dimension: 22,
           child: Icon(Codicons.ellipsis, size: 15),
         ),
   ),
 );
+
+({String? absolute, String relative}) _filePaths(Controller c, String path) {
+  final root = c.state?.projects
+      .where((p) => p.id == c.project)
+      .firstOrNull
+      ?.path;
+  if (root != null && root.isNotEmpty) {
+    final host = root.startsWith('/') ? paths.posix : paths.windows;
+    if (host.isAbsolute(root)) {
+      final absolute = host.normalize(host.join(root, path));
+      if (host.isWithin(root, absolute)) {
+        return (
+          absolute: absolute,
+          relative: host.relative(absolute, from: root),
+        );
+      }
+    }
+  }
+  return (absolute: null, relative: path);
+}
+
+List<IdeMenuEntry> fileMenu(
+  BuildContext context,
+  Controller c,
+  String path,
+  Map<String, String> items,
+  Future<void> Function(String) onSelect,
+) {
+  final names = _filePaths(c, path);
+  final l10n = AppLocalizations.of(context);
+  IdeMenuAction copy(String label, String value) => IdeMenuAction(
+    label,
+    onSelected: () =>
+        guard(() => Clipboard.setData(ClipboardData(text: value))),
+  );
+  List<IdeMenuEntry> group(List<String> actions) => [
+    for (final action in actions)
+      if (items[action] case final label?)
+        IdeMenuAction(label, onSelected: () => guard(() => onSelect(action))),
+  ];
+  return ideMenuGroups([
+    group(['close']),
+    group(['open', 'save']),
+    group(['mention']),
+    [
+      if (names.absolute case final absolute?)
+        copy(l10n?.tabCopyPath ?? 'Copy Path', absolute),
+      copy(l10n?.tabCopyRelativePath ?? 'Copy Relative Path', names.relative),
+    ],
+    group(['undo', 'keep']),
+  ]);
+}
 
 Widget more(SidebarMenuState popup) => IdeActionButton(
   icon: Codicons.ellipsis,
@@ -217,59 +263,66 @@ Future<void> files(
                   itemBuilder: (_, i) {
                     final name = list[i], path = full(name);
                     final folder = folders.contains(name);
-                    return menu(
-                      {
-                        'open': folder ? ui('打开目录') : ui('查看文件'),
-                        'copy': ui('复制路径'),
-                        if (!folder) 'save': ui('另存为'),
-                        if (mention != null && !folder) 'mention': ui('引用文件'),
-                      },
-                      (action) async {
-                        switch (action) {
-                          case 'copy':
-                            await Clipboard.setData(ClipboardData(text: path));
-                          case 'save':
-                            await download(c, path);
-                          case 'mention':
-                            mention!(path);
-                            Navigator.pop(x);
-                          case 'open':
-                            if (folder) {
-                              go(path);
-                            } else {
-                              await preview(x, c, path);
-                            }
-                        }
-                      },
+                    return ControlRow(
                       key: ValueKey(path),
-                      row: (_) => ControlRow(
-                        leading: Icon(
-                          folder ? Codicons.folder : Codicons.file,
-                          size: 17,
-                          color: changes[path] != null ? Colors.orange : null,
+                      onContextMenu: (position) => showIdeMenu(
+                        x,
+                        position: position,
+                        entries: fileMenu(
+                          x,
+                          c,
+                          path,
+                          {
+                            'open': folder ? ui('打开目录') : ui('查看文件'),
+                            if (!folder) 'save': ui('另存为'),
+                            if (mention != null && !folder)
+                              'mention': ui('引用文件'),
+                          },
+                          (action) async {
+                            if (!x.mounted || c.project != project) return;
+                            switch (action) {
+                              case 'save':
+                                await download(c, path);
+                              case 'mention':
+                                mention!(path);
+                                Navigator.pop(x);
+                              case 'open':
+                                if (folder) {
+                                  go(path);
+                                } else {
+                                  await preview(x, c, path);
+                                }
+                            }
+                          },
                         ),
-                        title: label(name),
-                        onTap: () => folder
-                            ? go(path)
-                            : guard(() => preview(x, c, path)),
-                        trailing: folder
-                            ? null
-                            : Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (mention != null)
-                                    tool(Codicons.mention, ui('引用'), () {
-                                      mention(path);
-                                      Navigator.pop(x);
-                                    }),
-                                  tool(
-                                    Codicons.desktopDownload,
-                                    ui('另存为'),
-                                    () => guard(() => download(c, path)),
-                                  ),
-                                ],
-                              ),
                       ),
+                      leading: Icon(
+                        folder ? Codicons.folder : Codicons.file,
+                        size: 17,
+                        color: changes[path] != null
+                            ? themeColors['gitDecoration.modifiedResourceForeground']
+                            : AppColors.textMuted,
+                      ),
+                      title: label(name),
+                      onTap: () =>
+                          folder ? go(path) : guard(() => preview(x, c, path)),
+                      trailing: folder
+                          ? null
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (mention != null)
+                                  tool(Codicons.mention, ui('引用'), () {
+                                    mention(path);
+                                    Navigator.pop(x);
+                                  }),
+                                tool(
+                                  Codicons.desktopDownload,
+                                  ui('另存为'),
+                                  () => guard(() => download(c, path)),
+                                ),
+                              ],
+                            ),
                     );
                   },
                 ),
@@ -334,58 +387,33 @@ Future<Json> _readPreview(Controller c, String path) async {
 }
 
 Future<void> preview(BuildContext context, Controller c, String path) async {
-  final data = await _readPreview(c, path);
-  if (!context.mounted) return;
-  Widget body;
-  if (data['picture'] case final Uint8List bytes) {
-    body = InteractiveViewer(child: Image.memory(bytes));
-  } else if (data['text'] case final String text) {
-    final original = data['original'];
-    bool compare = original is String;
-    final spans = compare
-        ? [
-            for (final d in dmp.diff(original, text))
-              TextSpan(
-                text: d.text,
-                style: TextStyle(
-                  backgroundColor: d.operation == dmp.DIFF_INSERT
-                      ? Colors.green.withAlpha(70)
-                      : d.operation == dmp.DIFF_DELETE
-                      ? Colors.red.withAlpha(70)
-                      : null,
-                  decoration: d.operation == dmp.DIFF_DELETE
-                      ? TextDecoration.lineThrough
-                      : null,
-                ),
-              ),
-          ]
-        : <TextSpan>[];
-    body = StatefulBuilder(
-      builder: (_, set) => Column(
-        children: [
-          if (original != null)
-            toggleRow(
-              title: Text(ui('显示更改')),
-              value: compare,
-              onChanged: (v) => set(() => compare = v),
+  final selection = c.selection, project = c.project;
+  var revision = 0;
+  await panel(
+    context,
+    path,
+    DefaultAssetBundle(
+      bundle: _PanelAssets.instance,
+      child: ListenableBuilder(
+        listenable: c,
+        builder: (x, _) {
+          if (c.selection != selection || c.project != project) {
+            return Center(child: Text(ui('会话已断开')));
+          }
+          return StatefulBuilder(
+            builder: (x, set) => _Preview(
+              c,
+              path,
+              key: ValueKey(revision),
+              diff: true,
+              onClose: () => Navigator.pop(x),
+              onRefresh: () => set(() => revision++),
             ),
-          Expanded(
-            child: ListView(
-              children: [
-                SelectableText.rich(
-                  TextSpan(children: compare ? spans : [TextSpan(text: text)]),
-                  style: mono,
-                ),
-              ],
-            ),
-          ),
-        ],
+          );
+        },
       ),
-    );
-  } else {
-    body = Center(child: Text(ui('文件过大或为二进制文件，请下载后查看。')));
-  }
-  await panel(context, path, body);
+    ),
+  );
 }
 
 Future<void> tasks(
@@ -419,6 +447,21 @@ Future<void> tasks(
           });
         }
 
+        List<IdeMenuEntry> changeMenu(String path) => fileMenu(
+          x,
+          c,
+          path,
+          {'open': ui('查看文件'), 'undo': ui('撤销'), 'keep': ui('保留')},
+          (action) async {
+            if (!x.mounted || c.selection != key) return;
+            switch (action) {
+              case 'open':
+                await preview(x, c, path);
+              case 'undo' || 'keep':
+                await apply(action == 'undo', path);
+            }
+          },
+        );
         return ListView(
           children: [
             ControlRow(
@@ -449,10 +492,16 @@ Future<void> tasks(
                 title: label(f['path'] as String),
                 subtitle: Text('+${f['added']}  −${f['removed']}'),
                 onTap: () => guard(() => preview(x, c, f['path'] as String)),
-                trailing: menu({
-                  'keep': ui('保留'),
-                  'undo': ui('撤销'),
-                }, (v) => apply(v == 'undo', f['path'] as String)),
+                onContextMenu: (position) => showIdeMenu(
+                  x,
+                  position: position,
+                  entries: changeMenu(f['path'] as String),
+                ),
+                trailing: IdeMenuButton(
+                  icon: Codicons.ellipsis,
+                  tooltip: ui('更多'),
+                  entries: () => changeMenu(f['path'] as String),
+                ),
               ),
             const Divider(),
             ControlRow(
@@ -526,7 +575,11 @@ Future<void> output(BuildContext context, Controller c, LinkTask task) async {
           valueListenable: text,
           builder: (_, value, _) => SingleChildScrollView(
             reverse: true,
-            child: SelectableText(value, style: mono),
+            child: SelectableText(
+              value,
+              style: mono,
+              contextMenuBuilder: ideInputMenu,
+            ),
           ),
         ),
       );

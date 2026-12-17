@@ -50,6 +50,8 @@ void main() {
     'lib',
     'assets',
     'packages',
+    'windows/runner/clipboard_images.cpp',
+    'windows/runner/clipboard_images.h',
     'pubspec.yaml',
     'LICENSE',
   ]);

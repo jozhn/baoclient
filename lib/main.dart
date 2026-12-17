@@ -27,10 +27,18 @@ import 'package:baocode/chat/chat_session.dart'
 import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
 import 'package:baocode/chat/composer/kernel_option_text.dart';
 import 'package:baocode/chat/composer/composer.dart';
+import 'package:baocode/chat/composer/composer_embeds.dart'
+    show ComposerImageChip;
+import 'package:baocode/chat/widgets/image_thumbnails.dart'
+    show ImageThumbnails, showImageGallery;
+import 'package:baocode/chat/widgets/hover_scroll_text.dart';
+import 'package:baocode/chat/side_panel/file_link_menu.dart' show ChatItemMenu;
 import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/composer/pickers_row.dart';
 import 'package:baocode/chat/widgets/assistant_text.dart';
+import 'package:baocode/chat/widgets/content_image.dart'
+    show ChatImage, ToolImages, toolImages;
 import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/kernel/kernel_types.dart'
@@ -75,26 +83,32 @@ import 'package:baocode/sidebar/sidebar.dart'
         StatusIndicator,
         relativeTime;
 import 'package:baocode/sidebar/sidebar_attention.dart'
-    show
-        SidebarAttentionButton,
-        sidebarAttentionColdStartWindow,
-        sidebarAttentionMaxRecent,
-        sidebarAttentionPopoverKey;
+    show SidebarAttentionButton, collectAgentAttention;
 import 'package:baocode/chat/floating/floating_placement.dart';
+import 'package:baocode/chat/floating/floating_registry.dart';
 import 'package:baocode/chat/widgets/hover_builder.dart';
 import 'package:baocode/theme/svg_icons.dart' show SvgIcons;
 import 'package:baocode/workspace/pin_window_button.dart';
 import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:baocode/settings/pages/settings_dropdown.dart';
 import 'package:baocode/ide/ide_menu.dart'
-    show IdeMenuAction, IdeMenuSeparator, showIdeMenu;
+    show
+        IdeMenuAction,
+        IdeMenuEntry,
+        IdeMenuSeparator,
+        IdeMenuButton,
+        ideMenuGroups,
+        showIdeMenu;
 import 'package:baocode/theme/material_file_icons.dart'
     show FileIcon, FolderIcon;
 import 'package:baocode/ide/ide_code_editor.dart' show IdeCodeEditor;
 import 'package:baocode/ide/ide_code_diff.dart' show IdeCodeDiff;
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart'
     show EditorSurfaceController;
-import 'package:baocode/ide/ide_status_bar.dart' show IdeLanguageNames;
+import 'package:baocode/ide/ide_status_bar.dart'
+    show IdeLanguageNames, IdeStatusBar, IdeStatusBarItem;
+import 'package:baocode/ide/editor_word_wrap.dart';
+import 'package:baocode/ide/editor_minimap_setting.dart';
 import 'package:baocode/models/model_brand.dart' show ModelBrand;
 import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:baocode/theme/workbench_theme.dart' hide ColorScheme;
@@ -105,7 +119,6 @@ import 'package:baocode/workspace/window_controls.dart';
 import 'package:baocode/workspace/window_header/window_buttons.dart';
 import 'package:image/image.dart' as img;
 import 'package:zxing2/qrcode.dart' as qr;
-import 'package:diff_match_patch/diff_match_patch.dart' as dmp;
 
 import 'package:path_provider/path_provider.dart';
 
@@ -138,6 +151,7 @@ import 'updates.dart';
 import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 
 part 'chat.dart';
+part 'bot_chat.dart';
 part 'background_tasks.dart';
 part 'sidebar.dart';
 part 'workspace_header.dart';
@@ -194,7 +208,7 @@ Future<void> guard(Future<void> Function() task) async {
   try {
     await task();
   } catch (e) {
-    toast(describe(e));
+    notices.notify(IdeSeverity.error, describe(e));
   }
 }
 
@@ -203,11 +217,7 @@ Widget tool(IconData icon, String tip, VoidCallback? action) =>
 Widget label(String text) =>
     Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
 const gap = SizedBox(height: 16, width: 12);
-const mono = TextStyle(
-  fontFamily: 'monospace',
-  fontFamilyFallback: ['Consolas', 'Menlo', 'DejaVu Sans Mono'],
-  fontSize: 13,
-);
+TextStyle get mono => AppFonts.uiCodeStyle(13);
 const small = TextStyle(fontSize: 12);
 const titleStyle = TextStyle(fontSize: 16, fontWeight: FontWeight.w600);
 Color get accent => AppColors.accent;
@@ -223,12 +233,6 @@ class BaoApp extends StatelessWidget {
       final original = buildAppTheme();
       final theme = original.copyWith(
         canvasColor: AppColors.windowCanvas,
-        textTheme: original.textTheme.apply(
-          fontFamily: Platform.isWindows ? 'Segoe UI' : null,
-          fontFamilyFallback: Platform.isWindows
-              ? AppFonts.windowsFallbacks
-              : null,
-        ),
         dialogTheme: DialogThemeData(
           backgroundColor: AppColors.conversationSurface,
           shape: RoundedRectangleBorder(
@@ -258,25 +262,7 @@ class BaoApp extends StatelessWidget {
           themeAnimationDuration: Duration.zero,
           scrollBehavior: const BaoScrollBehavior(),
           builder: (ctx, child) => AppearanceWindow(
-            child: Stack(
-              children: [
-                Positioned.fill(child: child!),
-                Positioned(
-                  right: 12,
-                  bottom: 32,
-                  left: 12,
-                  child: Align(
-                    alignment: Alignment.bottomRight,
-                    // This overlay is outside the route's Scaffold. Give it
-                    // the same text defaults as the rest of the workbench.
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: IdeNotificationToasts(notifications: notices),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            child: IdeNotificationsScope(notifications: notices, child: child!),
           ),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
@@ -372,6 +358,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
 
   void openSettings(_Section page) {
     if (!mounted) return;
+    notices.hideCenter();
     settingsKey.currentState?.choose(page);
     setState(() {
       settingsTarget = page;
@@ -533,8 +520,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           addresses: s.hostAddresses,
         );
         if (a != null && a.addrs.isNotEmpty) {
-          setState(() => c.nearby[a.id] = a);
-          if (a.id == c.device && !c.online) c.resume();
+          setState(() => c.discovered(a));
         }
       }, onError: (_) => discoveryFailed());
       await discovery.start();
@@ -614,6 +600,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     () => contextKey = contextKey == c.selection ? null : c.selection,
   );
   void searchChats() => guard(showPalette);
+  void searchAgents() => guard(() => showPalette(filter: SearchFilter.agents));
   void setSearching(bool value) => setState(() => searching = value);
   void showSkills() {
     scaffold.currentState?.closeDrawer();
@@ -635,15 +622,34 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     if (mounted && result == true) setState(() => pinned = !pinned);
   }
 
+  String get primaryKey => Platform.isMacOS ? '⌘' : 'Ctrl+';
+  String get ideShortcut => Platform.isMacOS ? '⌃⌘I' : 'Ctrl+Alt+I';
+
   List<HeaderMenuItem> commands(HeaderMenu section) {
+    final l = AppLocalizations.of(context)!;
     HeaderMenuItem command(
       String label,
       VoidCallback? fn, {
       bool checked = false,
-    }) => HeaderMenuItem(label, onSelected: fn, checked: checked);
+      String? shortcut,
+    }) => HeaderMenuItem(
+      label,
+      onSelected: fn,
+      checked: checked,
+      shortcut: shortcut,
+    );
+    HeaderMenuItem edit(String label, String id, String key) => command(
+      label,
+      () => WindowControls.runEditCommand(id),
+      shortcut: '$primaryKey$key',
+    );
     return switch (section) {
       HeaderMenu.file => [
-        command(ui('新对话'), c.online ? newChat : null),
+        command(
+          ui('新对话'),
+          c.online ? newChat : null,
+          shortcut: '${primaryKey}N',
+        ),
         command(
           ui('打开项目'),
           c.online ? () => select(() async => c.leave()) : null,
@@ -651,9 +657,14 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         if (c.project != null && c.online)
           command(ui('项目文件'), () => side('文件')),
         const HeaderMenuItem.rule(),
-        command(ui('设备管理'), () => setState(() => devices = true)),
+        command(ui('设备管理'), manageDevices, shortcut: '$primaryKey,'),
+        if (Platform.isWindows) const HeaderMenuItem.rule(),
         if (Platform.isWindows)
-          command(ui('关闭窗口'), () => WindowControls.windowCommand('close')),
+          command(
+            l.menuCloseWindow,
+            () => WindowControls.windowCommand('close'),
+            shortcut: 'Alt+F4',
+          ),
         if (Platform.isWindows)
           command(
             ui('退出 BaoClient'),
@@ -661,7 +672,20 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           ),
       ],
       HeaderMenu.edit => [
-        command(ui('搜索项目和对话'), c.online ? searchChats : null),
+        edit(l.commonUndo, 'undo', 'Z'),
+        edit(l.commonRedo, 'redo', Platform.isMacOS ? '⇧Z' : 'Y'),
+        const HeaderMenuItem.rule(),
+        edit(l.commonCut, 'cut', 'X'),
+        edit(l.commonCopy, 'copy', 'C'),
+        edit(l.commonPaste, 'paste', 'V'),
+        const HeaderMenuItem.rule(),
+        edit(l.commonSelectAll, 'selectAll', 'A'),
+        const HeaderMenuItem.rule(),
+        command(
+          ui('搜索项目和对话'),
+          c.online ? searchChats : null,
+          shortcut: '${primaryKey}P',
+        ),
         if (c.summary case final session?) ...[
           command(
             ui('重命名对话'),
@@ -684,15 +708,43 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           command(ui('个人资料'), () => guard(() => people(context, c, 'me'))),
       ],
       HeaderMenu.view => [
-        command(ui('侧边栏'), toggleRail, checked: !hidden && !narrow),
+        if (fastIde) ...[
+          command(l.menuBackToChat, closeDock, shortcut: ideShortcut),
+          command(
+            l.menuWordWrap,
+            EditorWordWrap.toggle,
+            checked: EditorWordWrap.on.value,
+          ),
+          command(
+            l.menuMinimap,
+            EditorMinimap.toggle,
+            checked: EditorMinimap.on.value,
+          ),
+        ] else ...[
+          command(
+            !hidden && !narrow ? l.menuHideSidebar : l.menuShowSidebar,
+            toggleRail,
+            shortcut: '${primaryKey}B',
+          ),
+          if (c.project != null)
+            command(l.cmdChatOpenIde, openFastIde, shortcut: ideShortcut),
+          if (!skills)
+            command(
+              l.menuContextPanel,
+              c.update?.context == null ? null : toggleContext,
+              checked: contextKey == c.selection,
+            ),
+        ],
+        command(
+          l.cmdChatSearchAgents,
+          searchAgents,
+          shortcut: Platform.isMacOS ? '⇧⌘F' : 'Ctrl+Shift+F',
+        ),
+        if (Platform.isWindows)
+          command(l.menuKeepOnTop, togglePin, checked: pinned),
         command(
           ui('更改与任务'),
           c.online && c.update != null ? () => side('更改与任务') : null,
-        ),
-        command(
-          ui('上下文用量'),
-          c.update?.context == null ? null : toggleContext,
-          checked: contextKey == c.selection,
         ),
         command(ui('远程屏幕'), c.online ? screen : null),
         const HeaderMenuItem.rule(),
@@ -720,9 +772,16 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   }
 
   final navigation = _ChatNavigation();
-  bool fastIde = false;
+  bool _fastIde = false;
+  bool get fastIde => _fastIde;
+  set fastIde(bool value) {
+    if (!value) notices.hideCenter();
+    _fastIde = value;
+  }
+
   double dockWidth = 600;
   void manageDevices() {
+    notices.hideCenter();
     scaffold.currentState?.closeDrawer();
     setState(() => devices = !devices);
   }
@@ -744,11 +803,13 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     showDialog(
       context: context,
       animationStyle: AnimationStyle.noAnimation,
-      builder: (_) => ScreenView(
-        peer,
-        notify: toast,
-        deviceName: c.target?.name ?? '',
-        caption: Platform.isWindows ? caption(context) : null,
+      builder: (_) => withToasts(
+        ScreenView(
+          peer,
+          notify: toast,
+          deviceName: c.target?.name ?? '',
+          caption: Platform.isWindows ? caption(context) : null,
+        ),
       ),
     );
   });
@@ -781,64 +842,21 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         final id = await showIdeModal<String>(
           context,
           builder: (x) => IdeModal(
-            showCloseButton: false,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460, maxHeight: 460),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(ui('新对话 · 选择项目'), style: titleStyle),
-                        ),
-                        tool(Codicons.close, ui('关闭'), () => Navigator.pop(x)),
-                      ],
-                    ),
-                    gap,
-                    Flexible(
-                      child: ListView(
-                        shrinkWrap: true,
-                        children: [
-                          for (final p in projects)
-                            IdeListRow(
-                              height: 42,
-                              onTap: () => Navigator.pop(x, p.id),
-                              builder: (_, _) => Row(
-                                children: [
-                                  gap,
-                                  Icon(Codicons.folder, color: accent),
-                                  gap,
-                                  Expanded(
-                                    child: Column(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        label(p.name),
-                                        Text(
-                                          p.path,
-                                          style: small.copyWith(
-                                            color: AppColors.textMuted,
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            title: ui('新对话 · 选择项目'),
+            maxWidth: 460,
+            maxHeight: 460,
+            bodyPadding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final p in projects)
+                  ControlRow(
+                    leading: Icon(Codicons.folder, color: AppColors.textMuted),
+                    title: label(p.name),
+                    subtitle: p.path.isEmpty ? null : label(p.path),
+                    onTap: () => Navigator.pop(x, p.id),
+                  ),
+              ],
             ),
           ),
         );
@@ -870,9 +888,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     if (!wide && !fastIde) {
       showIdeModal<void>(
         context,
-        builder: (x) => SizedBox(
+        builder: (x) => IdeModal(
           width: 900,
           height: 660,
+          island: true,
+          bodyPadding: const EdgeInsets.all(5),
           child: RemotePanel(
             c,
             initialFile: path,
@@ -944,8 +964,49 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       child: const SizedBox(width: Islands.gap, height: double.infinity),
     ),
   );
+  Widget withToasts(Widget child, {bool ide = false}) => Stack(
+    fit: StackFit.expand,
+    children: [
+      child,
+      if (ide)
+        Positioned(
+          right: 8,
+          left: 8,
+          top: AppMetrics.headerHeight,
+          bottom: 36,
+          child: Align(
+            alignment: Alignment.bottomRight,
+            child: Material(
+              type: MaterialType.transparency,
+              child: IdeNotificationsCenter(notifications: notices),
+            ),
+          ),
+        ),
+      Positioned(
+        right: 8,
+        left: 8,
+        top: AppMetrics.headerHeight,
+        bottom: ide ? 36 : 12,
+        child: Align(
+          alignment: Alignment.bottomRight,
+          child: Material(
+            type: MaterialType.transparency,
+            child: SingleChildScrollView(
+              reverse: true,
+              primary: false,
+              child: IdeNotificationToasts(notifications: notices),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) =>
+      withToasts(workspace(), ide: fastIde && !devices && c.online);
+
+  Widget workspace() => LayoutBuilder(
     builder: (context, bounds) {
       narrow = bounds.maxWidth < 760;
       wide = bounds.maxWidth >= (hidden ? 790 : 1090);
@@ -1082,7 +1143,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                     ),
                     tool(
                       Codicons.settingsGear,
-                      AppLocalizations.of(context)!.cmdOpenSettings,
+                      '${AppLocalizations.of(context)!.cmdOpenSettings} ($primaryKey,)',
                       manageDevices,
                     ),
                   ],
@@ -1098,6 +1159,15 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         bindings: {
           SingleActivator(LogicalKeyboardKey.keyP, control: !mac, meta: mac):
               searchChats,
+          SingleActivator(
+            LogicalKeyboardKey.keyF,
+            control: !mac,
+            meta: mac,
+            shift: true,
+          ): searchAgents,
+          if (!fastIde)
+            SingleActivator(LogicalKeyboardKey.keyB, control: !mac, meta: mac):
+                toggleRail,
           SingleActivator(
             LogicalKeyboardKey.keyP,
             control: !mac,
@@ -1151,9 +1221,22 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             key: scaffold,
             appBar: workspaceHeader(bounds.maxWidth, expanded, project),
             drawer: narrow && !fastIde
-                ? Drawer(width: sidebarWidth, child: rail)
+                ? Drawer(
+                    width: sidebarWidth,
+                    backgroundColor: AppColors.sidebarSurface,
+                    surfaceTintColor: Colors.transparent,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: const BorderRadius.horizontal(
+                        right: Radius.circular(IdeModal.cornerRadius),
+                      ),
+                      side: BorderSide(color: AppColors.partBorder),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: rail,
+                  )
                 : null,
             body: workspaceBody(
+              project: project,
               children: [
                 if (expanded) ...[
                   rail,
@@ -1182,23 +1265,16 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                           child: Row(
                                             children: [
                                               Expanded(
-                                                child: Text(
-                                                  manage
-                                                      ? ui('设备管理')
-                                                      : name ??
-                                                            (c.project == null
-                                                                ? ui('工作区')
-                                                                : ui('新对话')),
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
+                                                child: HoverScrollText(
+                                                  name ??
+                                                      (c.project == null
+                                                          ? ui('工作区')
+                                                          : ui('新对话')),
                                                   style: TextStyle(
                                                     color:
                                                         AppColors.textPrimary,
                                                     fontSize: 12.5,
-                                                    fontWeight: name == null
-                                                        ? FontWeight.w400
-                                                        : FontWeight.w600,
+                                                    fontWeight: FontWeight.w500,
                                                   ),
                                                 ),
                                               ),
@@ -1326,10 +1402,9 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                           height: Islands.belowHeight,
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 10),
-                            child: DefaultTextStyle(
+                            child: DefaultTextStyle.merge(
                               style: TextStyle(
-                                fontFamily: 'Segoe UI',
-                                fontSize: 11.5,
+                                fontSize: 12,
                                 color: AppColors.textMuted,
                               ),
                               child: Row(
@@ -1344,8 +1419,16 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                     ),
                                     const SizedBox(width: 5),
                                     Expanded(
-                                      child: label(
-                                        project.branch ?? project.name,
+                                      child: Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: IdeHover(
+                                          message: project.path.isEmpty
+                                              ? project.name
+                                              : project.path,
+                                          child: label(
+                                            project.branch ?? project.name,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -1394,10 +1477,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                           ? 'Connecting to ${c.target?.name}'
                           : '正在连接 ${c.target?.name}')
                     : ui('配对新电脑'),
-                style: const TextStyle(
-                  fontSize: 25,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: SettingsText.title,
               ),
               gap,
               if (pending) ...[
@@ -1409,10 +1489,12 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                   ),
                   gap,
                   SelectableText(
-                    c.code!,
-                    style: mono.copyWith(
-                      fontSize: 25,
-                      fontWeight: FontWeight.bold,
+                    c.code!.replaceAll('   ', '  '),
+                    contextMenuBuilder: ideInputMenu,
+                    style: SettingsText.path.copyWith(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 2,
                     ),
                   ),
                   gap,
@@ -1423,8 +1505,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                 if (c.retryIn case final seconds?) ...[
                   Text(
                     clientEnglish
-                        ? 'Retrying every $seconds seconds. Close other instances and check Mobile settings on the host.'
-                        : '已安排自动重连（间隔 $seconds 秒）。请确认其他版本的 BaoClient 已退出，对方电脑已启用手机连接。',
+                        ? 'Retrying in $seconds s. Check the network and Mobile settings on the host.'
+                        : '$seconds 秒后自动重连。请检查网络及对方电脑的手机连接设置。',
                   ),
                   gap,
                 ],
@@ -1436,7 +1518,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                     if (c.retryIn != null)
                       IdeButton(
                         secondary: false,
-                        onPressed: c.resume,
+                        onPressed: c.retryNow,
                         label: ui('立即重试'),
                       ),
                     if (c.code != null)
@@ -1598,9 +1680,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     List<SidebarMenuItem> projectMenu(ProjectInfo p) => menuItems(
       {
         'new': ui('新对话'),
-        'pin': p.pinned == true ? ui('取消置顶') : ui('置顶项目'),
-        'copy': ui('复制路径'),
-        'hide': ui('从列表移除'),
+        (p.pinned == true ? 'unpin' : 'pin'): p.pinned == true
+            ? l10n.sidebarUnpin
+            : l10n.sidebarPin,
+        'copy': l10n.workspaceCopyPath,
+        'hide': l10n.sidebarRemoveFromList,
       },
       (a) async {
         if (a == 'new') {

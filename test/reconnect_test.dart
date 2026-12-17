@@ -171,6 +171,226 @@ void main() {
     });
   });
 
+  group('automatic recovery', () {
+    const device = DeviceInfo(name: 'Test', kind: 'windows', system: 'Windows');
+    late LinkIdentity hostKey;
+    late MemoryLinkNetwork net;
+    late MemoryLinkNode node;
+    late Controller client;
+    late String id;
+    late int binds;
+
+    setUp(() {
+      binds = 0;
+      hostKey = LinkIdentity.generate();
+      id = hostKey.id;
+      net = MemoryLinkNetwork();
+      final dir = Directory.systemTemp.createTempSync('bao-recovery-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final store = LinkStore(
+        File('${dir.path}/devices.json'),
+        LinkIdentity.generate(),
+      );
+      store.hosts[id] = device;
+      client = Controller(
+        store,
+        bind: (key, relays) async {
+          binds++;
+          return node = net.node(key.id, relays: relays);
+        },
+      );
+      addTearDown(client.dispose);
+    });
+
+    LinkAdvert advert(List<String> addresses) => LinkAdvert(
+      name: device.name,
+      key: hostKey.publicKey,
+      port: 47100,
+      addresses: addresses,
+    );
+
+    testWidgets(
+      'focus and duplicate LAN announcements respect the full backoff',
+      (tester) async {
+        const ips = ['192.168.1.2', '192.168.1.3'];
+        client.discovered(advert(ips));
+        await client.connect(id, retry: true);
+        final first = node;
+        for (final delay in [2, 4, 8, 16, 30, 30]) {
+          for (var remaining = delay; remaining > 0; remaining--) {
+            for (var i = 0; i < 5; i++) {
+              client.resume();
+              client.discovered(advert(ips.reversed.toList()));
+            }
+            expect(client.retryIn, remaining);
+            await tester.pump(const Duration(seconds: 1));
+          }
+        }
+        expect(client.retryIn, 30);
+        expect(binds, 2);
+        expect(first.networkChanges, 2);
+        expect(node.networkChanges, 4);
+        client.disconnect();
+        client.resume();
+        client.discovered(advert(['192.168.1.4']));
+        await tester.pump(const Duration(minutes: 1));
+        expect(binds, 2);
+        expect(client.retryIn, isNull);
+      },
+    );
+
+    testWidgets(
+      'relay recovery and changing addresses share a single early retry',
+      (tester) async {
+        await client.connect(id, retry: true);
+        net.relaysDown.addAll(node.relays);
+        await node.changed();
+        await tester.pump(const Duration(seconds: 6));
+        expect(client.retryIn, 8);
+        net.relaysDown.clear();
+        await node.changed();
+        await tester.pump();
+        expect(client.retryIn, 1);
+        await tester.pump(const Duration(seconds: 1));
+        expect(client.retryIn, 16);
+        client.discovered(advert(['192.168.1.5']));
+        node.addrs = ['192.168.1.6:47100'];
+        await node.changed();
+        await tester.pump();
+        expect(client.retryIn, 16);
+        await tester.pump(const Duration(seconds: 16));
+        expect(binds, 2);
+        expect(client.retryIn, 30);
+        client.discovered(advert(['192.168.1.7']));
+        expect(client.retryIn, 1);
+        client.retryNow();
+        client.retryNow();
+        await tester.pump();
+        expect(client.retryIn, 30);
+        await tester.pump(const Duration(seconds: 1));
+        expect(client.retryIn, 29);
+        client.disconnect();
+      },
+    );
+
+    testWidgets(
+      'a new LAN address during handshake is used after failure without parallel dials',
+      (tester) async {
+        final host = net.node(id);
+        addTearDown(host.close);
+        final accepted = Completer<void>();
+        final finish = Completer<void>();
+        host.incoming.listen((connection) async {
+          await LinkPeer.accept(
+            connection,
+            onRequest: (method, params) async {
+              if (!accepted.isCompleted) {
+                accepted.complete();
+                await finish.future;
+                throw const LinkRemoteException('failed', 'temporary');
+              }
+              return {'device': device.toJson()};
+            },
+          );
+        });
+        final attempt = client.connect(id, retry: true);
+        await accepted.future;
+        client.discovered(advert(['192.168.1.7']));
+        client.resume();
+        await tester.pump(const Duration(seconds: 3));
+        expect(host.connections, hasLength(1));
+        finish.complete();
+        await attempt;
+        expect(client.retryIn, 1);
+        await tester.pump(const Duration(seconds: 1));
+        expect(client.online, isTrue);
+        expect(host.connections, hasLength(2));
+        expect(binds, 1);
+        client.disconnect();
+      },
+    );
+
+    testWidgets('restores a draft on a new path and backs off on rapid drops', (
+      tester,
+    ) async {
+      final host = net.node(id);
+      addTearDown(host.close);
+      final opened = <String>[];
+      host.incoming.listen((connection) async {
+        await LinkPeer.accept(
+          connection,
+          onRequest: (method, params) {
+            if (method == LinkMethods.open) {
+              opened.add(params['session'] as String);
+              return {'session': 's', 'start': 0, 'count': 0, 'items': []};
+            }
+            return {'device': device.toJson()};
+          },
+        );
+      });
+      await client.connect(id, retry: true);
+      await client.open('s', 'p');
+      final draft = ChatDraft()..text = 'keep me';
+      client.drafts[client.selection] = draft;
+      await node.changed();
+      net.unreachable.add(id);
+      host.connections.last.close();
+      await tester.pump();
+      expect(client.retryIn, 2);
+      await tester.pump(const Duration(seconds: 2));
+      expect(client.retryIn, 4);
+      net.unreachable.clear();
+      node.addrs = ['192.168.1.8:47100'];
+      await node.changed();
+      await tester.pump();
+      expect(client.retryIn, 1);
+      await tester.pump(const Duration(seconds: 1));
+      expect(client.online, isTrue);
+      expect(opened, ['s', 's']);
+      expect(client.drafts[client.selection], same(draft));
+      expect(binds, 1);
+      host.connections.last.close();
+      await tester.pump();
+      expect(client.retryIn, 8);
+      await tester.pump(const Duration(seconds: 38));
+      expect(client.online, isTrue);
+      host.connections.last.close();
+      await tester.pump();
+      expect(client.retryIn, 2);
+      client.disconnect();
+    });
+
+    testWidgets(
+      'changing relay configuration and switching hosts drop the old endpoint',
+      (tester) async {
+        await client.connect(id, retry: true);
+        final old = node;
+        await old.changed();
+        client.store.hosts[id] = const DeviceInfo(
+          name: 'Test',
+          kind: 'windows',
+          system: 'Windows',
+          direct: true,
+        );
+        client.retryNow();
+        await tester.pump();
+        expect(binds, 2);
+        expect(node.relays, isEmpty);
+        final other = LinkIdentity.generate().id;
+        client.store.hosts[other] = device;
+        await client.connect(other, retry: true);
+        client.discovered(advert(['192.168.1.5']));
+        expect(client.device, other);
+        expect(client.retryIn, 2);
+        expect(binds, 3);
+        await client.forget(other);
+        await tester.pump(const Duration(minutes: 1));
+        expect(binds, 3);
+        expect(client.retryIn, isNull);
+      },
+    );
+  });
+
   testWidgets(
     'repeated clicks do not compete and a stuck bind can be retried',
     (tester) async {
@@ -195,10 +415,14 @@ void main() {
       unawaited(c.connect(id, retry: true));
       await c.connect(id, retry: true);
       expect(attempts, 1);
-      await tester.pump(const Duration(seconds: 16));
+      await tester.pump(const Duration(seconds: 15));
       expect(c.busy, isFalse);
       expect(c.retryIn, 2);
       c.resume();
+      await tester.pump(const Duration(seconds: 1));
+      expect(c.retryIn, 1);
+      expect(attempts, 1);
+      c.retryNow();
       await tester.pump();
       expect(attempts, 2);
       expect(c.retryIn, 4);

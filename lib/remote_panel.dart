@@ -376,7 +376,9 @@ class _RemotePanelState extends State<RemotePanel> {
                                     showList = true;
                                   }),
                                   onRefresh: () => setState(() => revision++),
-                                  onAction: (undo) => apply(edits, undo, path),
+                                  onAction: changes
+                                      ? (undo) => apply(edits, undo, path)
+                                      : null,
                                 ),
                         ),
                       ],
@@ -464,7 +466,7 @@ class _RemotePanelState extends State<RemotePanel> {
           child: Row(
             children: [
               Expanded(
-                child: Tooltip(
+                child: IdeHover(
                   message: heading,
                   child: Text(
                     heading,
@@ -496,20 +498,30 @@ class _RemotePanelState extends State<RemotePanel> {
                   () => setState(expanded.clear),
                 ),
                 if (folderSupported)
-                  menu(
-                    {
-                      'index': tr('仅项目索引', 'Project index only'),
-                      'all': tr(
-                        '全部目录（含忽略文件）',
-                        'All folders, including ignored files',
-                      ),
-                    },
-                    (mode) async {
-                      if (allFiles == (mode == 'all')) return;
-                      allFiles = mode == 'all';
-                      await refresh();
-                    },
-                    checked: allFiles ? 'all' : 'index',
+                  IdeMenuButton(
+                    icon: Codicons.ellipsis,
+                    tooltip: tr('更多', 'More'),
+                    entries: () => [
+                      for (final (all, label) in [
+                        (false, tr('仅项目索引', 'Project index only')),
+                        (
+                          true,
+                          tr(
+                            '全部目录（含忽略文件）',
+                            'All folders, including ignored files',
+                          ),
+                        ),
+                      ])
+                        IdeMenuAction(
+                          label,
+                          checked: all == allFiles,
+                          onSelected: () {
+                            if (!current || all == allFiles) return;
+                            allFiles = all;
+                            guard(refresh);
+                          },
+                        ),
+                    ],
                   ),
               ],
             ],
@@ -578,12 +590,14 @@ class _RemotePanelState extends State<RemotePanel> {
                       }
                     }
 
-                    return menu(
+                    List<IdeMenuEntry> entries() => fileMenu(
+                      context,
+                      c,
+                      path,
                       {
                         'open': node.folder
                             ? (open ? tr('折叠', 'Collapse') : tr('展开', 'Expand'))
                             : tr('预览', 'Preview'),
-                        'copy': tr('复制相对路径', 'Copy relative path'),
                         if (!node.folder) 'save': tr('另存为', 'Save as'),
                         if (change != null) ...{
                           'keep': tr('保留', 'Keep'),
@@ -595,88 +609,93 @@ class _RemotePanelState extends State<RemotePanel> {
                         switch (v) {
                           case 'open':
                             choose();
-                          case 'copy':
-                            await Clipboard.setData(ClipboardData(text: path));
                           case 'save':
                             await download(c, path);
                           case 'keep' || 'undo':
                             await apply(edits, v == 'undo', path);
                         }
                       },
+                    );
+                    return IdeListRow(
                       key: ValueKey(path),
-                      row: (popup) => IdeListRow(
-                        onTap: choose,
-                        tooltip: path,
-                        selected: path == selected,
-                        keepSelectionActive: true,
-                        builder: (_, hover) {
-                          final color = (change != null || flags[path] != null)
-                              ? themeColors[flags[path] == 'added'
-                                    ? 'gitDecoration.addedResourceForeground'
-                                    : 'gitDecoration.modifiedResourceForeground']
-                              : AppColors.text;
-                          return Row(
-                            children: [
-                              Expanded(
-                                child: Opacity(
-                                  opacity: node.unindexed ? 0.55 : 1,
-                                  child: Row(
-                                    children: [
-                                      SizedBox(
-                                        width: (level * 9.0).clamp(0, 55),
+                      onContextMenu: (position) => showIdeMenu(
+                        context,
+                        position: position,
+                        entries: entries(),
+                      ),
+                      onTap: choose,
+                      tooltip: path,
+                      selected: path == selected,
+                      keepSelectionActive: true,
+                      builder: (_, hover) {
+                        final color = (change != null || flags[path] != null)
+                            ? themeColors[flags[path] == 'added'
+                                  ? 'gitDecoration.addedResourceForeground'
+                                  : 'gitDecoration.modifiedResourceForeground']
+                            : AppColors.text;
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: Opacity(
+                                opacity: node.unindexed ? 0.55 : 1,
+                                child: Row(
+                                  children: [
+                                    SizedBox(width: (level * 9.0).clamp(0, 55)),
+                                    if (node.folder)
+                                      pending.contains(path)
+                                          ? const PixelLoader.subagent()
+                                          : Icon(
+                                              open
+                                                  ? Codicons.chevronDown
+                                                  : Codicons.chevronRight,
+                                              size: 14,
+                                              color: AppColors.textMuted,
+                                            )
+                                    else
+                                      const SizedBox(width: 14),
+                                    if (node.folder)
+                                      FolderIcon(path, expanded: open)
+                                    else
+                                      FileIcon(path),
+                                    const SizedBox(width: 5),
+                                    Expanded(
+                                      child: Text(
+                                        flat ? path : node.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: small.copyWith(color: color),
                                       ),
-                                      if (node.folder)
-                                        pending.contains(path)
-                                            ? const PixelLoader.subagent()
-                                            : Icon(
-                                                open
-                                                    ? Codicons.chevronDown
-                                                    : Codicons.chevronRight,
-                                                size: 14,
-                                                color: AppColors.textMuted,
-                                              )
-                                      else
-                                        const SizedBox(width: 14),
-                                      if (node.folder)
-                                        FolderIcon(path, expanded: open)
-                                      else
-                                        FileIcon(path),
-                                      const SizedBox(width: 5),
-                                      Expanded(
-                                        child: Text(
-                                          flat ? path : node.name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: small.copyWith(color: color),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              if (hover || popup.isOpen)
-                                more(popup)
-                              else if (change != null) ...[
-                                Text(
-                                  '+${change['added'] ?? 0}',
-                                  style: small.copyWith(
-                                    color:
-                                        themeColors['chat.linesAddedForeground'],
-                                  ),
+                            ),
+                            if (hover)
+                              IdeMenuButton(
+                                icon: Codicons.ellipsis,
+                                tooltip: ui('更多'),
+                                entries: entries,
+                              )
+                            else if (change != null) ...[
+                              Text(
+                                '+${change['added'] ?? 0}',
+                                style: small.copyWith(
+                                  color:
+                                      themeColors['chat.linesAddedForeground'],
                                 ),
-                                Text(
-                                  ' −${change['removed'] ?? 0}',
-                                  style: small.copyWith(
-                                    color:
-                                        themeColors['chat.linesRemovedForeground'],
-                                  ),
+                              ),
+                              Text(
+                                ' −${change['removed'] ?? 0}',
+                                style: small.copyWith(
+                                  color:
+                                      themeColors['chat.linesRemovedForeground'],
                                 ),
-                              ],
-                              const SizedBox(width: 6),
+                              ),
                             ],
-                          );
-                        },
-                      ),
+                            const SizedBox(width: 6),
+                          ],
+                        );
+                      },
                     );
                   },
                 ),
@@ -786,13 +805,13 @@ class _Preview extends StatefulWidget {
     required this.diff,
     required this.onClose,
     required this.onRefresh,
-    required this.onAction,
+    this.onAction,
   });
   final Controller c;
   final String path;
   final bool diff;
   final VoidCallback onClose, onRefresh;
-  final Future<void> Function(bool undo) onAction;
+  final Future<void> Function(bool undo)? onAction;
   @override
   State<_Preview> createState() => _PreviewState();
 }
@@ -871,30 +890,57 @@ class _PreviewState extends State<_Preview> {
               child: Row(
                 children: [
                   Flexible(
-                    child: Container(
-                      padding: const EdgeInsets.only(left: 8, right: 2),
-                      decoration: BoxDecoration(
-                        color: IdeListColors.inactiveSelection,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          FileIcon(path),
-                          const SizedBox(width: 5),
-                          Flexible(
-                            child: Text(
-                              path.split('/').last,
-                              overflow: TextOverflow.ellipsis,
-                              style: small,
-                            ),
+                    child: IdeHover(
+                      message: _filePaths(widget.c, path).absolute ?? path,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onSecondaryTapUp: (event) => showIdeMenu(
+                          context,
+                          position: event.globalPosition,
+                          entries: fileMenu(
+                            context,
+                            widget.c,
+                            path,
+                            {
+                              'close': tr('关闭', 'Close'),
+                              'save': tr('另存为', 'Save as'),
+                            },
+                            (action) async {
+                              if (!mounted) return;
+                              if (action == 'close') {
+                                widget.onClose();
+                              } else if (action == 'save') {
+                                await download(widget.c, path);
+                              }
+                            },
                           ),
-                          tool(
-                            Codicons.close,
-                            tr('关闭预览', 'Close preview'),
-                            widget.onClose,
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.only(left: 8, right: 2),
+                          decoration: BoxDecoration(
+                            color: IdeListColors.inactiveSelection,
+                            borderRadius: BorderRadius.circular(6),
                           ),
-                        ],
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              FileIcon(path),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  path.split('/').last,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: small,
+                                ),
+                              ),
+                              tool(
+                                Codicons.close,
+                                tr('关闭预览', 'Close preview'),
+                                widget.onClose,
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -919,7 +965,7 @@ class _PreviewState extends State<_Preview> {
               child: Row(
                 children: [
                   Expanded(
-                    child: Tooltip(
+                    child: IdeHover(
                       message: path,
                       child: Text(
                         path,
@@ -938,7 +984,7 @@ class _PreviewState extends State<_Preview> {
               ),
             ),
             const Divider(),
-            if (widget.diff && text != null && original == null)
+            if (widget.onAction != null && text != null && original == null)
               Text(
                 tr(
                   '对方未提供原始内容，仅显示当前文件',
@@ -947,7 +993,7 @@ class _PreviewState extends State<_Preview> {
                 style: small,
               ),
             Expanded(child: body),
-            if (widget.diff)
+            if (widget.onAction case final onAction?)
               Padding(
                 padding: const EdgeInsets.all(8),
                 child: Row(
@@ -956,12 +1002,12 @@ class _PreviewState extends State<_Preview> {
                     IdeButton(
                       label: tr('撤销', 'Undo'),
                       secondary: true,
-                      onPressed: () => guard(() => widget.onAction(true)),
+                      onPressed: () => guard(() => onAction(true)),
                     ),
                     const SizedBox(width: 6),
                     IdeButton(
                       label: tr('保留', 'Keep'),
-                      onPressed: () => guard(() => widget.onAction(false)),
+                      onPressed: () => guard(() => onAction(false)),
                     ),
                   ],
                 ),

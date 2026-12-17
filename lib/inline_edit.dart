@@ -8,14 +8,20 @@ class EditDraft {
       origin = i - c.prepended,
       source = map(c.items[i]),
       input = TextEditingController(
-        text: map(c.items[i])['text'] as String? ?? '',
+        text: c.bot == null
+            ? map(c.items[i])['text'] as String? ?? ''
+            : ChatCodec.withoutBotEvents(
+                map(c.items[i])['text'] as String? ?? '',
+              ),
       );
   final Controller c;
   final String selection;
   final int origin;
   final Json source;
+  late final originalImages = source['images'] as List? ?? const [];
+  final addedImages = <Json>[];
   final TextEditingController input;
-  final focus = FocusNode();
+  late final focus = _composerFocus(input);
   int get index => origin + c.prepended;
   bool get current {
     if (c.selection != selection || index < 0 || index >= c.items.length) {
@@ -53,6 +59,13 @@ class InlineMessageEditor extends StatefulWidget {
 
 class _InlineMessageEditorState extends State<InlineMessageEditor> {
   late final draft = EditDraft(widget.controller, widget.index);
+  late final paste = _ComposerPaste(
+    () => mounted && !busy && draft.current,
+    (images) => setState(() {
+      draft.addedImages.addAll(images);
+      review = null;
+    }),
+  );
   Controller get c => draft.c;
   bool busy = false;
   List<dynamic>? review;
@@ -113,7 +126,7 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
   void submit({bool? revert}) => guard(() async {
     if (busy || polishing != null || c.update?.live == true) return;
     final text = draft.input.text;
-    final images = draft.source['images'] as List? ?? [];
+    final images = [...draft.originalImages, ...draft.addedImages];
     if (text.trim().isEmpty && images.isEmpty) return;
     final stale = zh
         ? '此消息已变化，请重新打开编辑。'
@@ -174,13 +187,17 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (draft.source['images'] case final List images
-                when images.isNotEmpty)
-              Text(
-                zh
-                    ? '保留 ${images.length} 张原图'
-                    : 'Keeping ${images.length} original images',
-                style: small,
+            if (draft.originalImages.isNotEmpty || draft.addedImages.isNotEmpty)
+              _imageAttachments(
+                context,
+                draft.addedImages,
+                busy
+                    ? null
+                    : (image) => setState(() {
+                        draft.addedImages.remove(image);
+                        review = null;
+                      }),
+                originals: draft.originalImages,
               ),
             Flexible(
               child: Container(
@@ -188,27 +205,29 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                   maxHeight: UserMessageViewer.maxHeight(context),
                 ),
                 padding: const EdgeInsets.symmetric(horizontal: 5),
-                child: TextField(
-                  key: const ValueKey('edit-sent-text'),
-                  contextMenuBuilder: _composerMenu,
-                  controller: draft.input,
-                  scrollController: widget.scroll,
-                  focusNode: draft.focus,
-                  readOnly: busy,
-                  onChanged: (_) {
-                    if (review != null) setState(() => review = null);
-                  },
-                  minLines: 2,
-                  maxLines: null,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    height: 1.5,
-                    color: AppColors.textPrimary,
-                  ),
-                  decoration: const InputDecoration(
-                    isCollapsed: true,
-                    border: InputBorder.none,
-                    contentPadding: EdgeInsets.only(bottom: 8),
+                child: paste.field(
+                  TextField(
+                    key: const ValueKey('edit-sent-text'),
+                    contextMenuBuilder: paste.menu,
+                    controller: draft.input,
+                    scrollController: widget.scroll,
+                    focusNode: draft.focus,
+                    readOnly: busy,
+                    onChanged: (_) {
+                      if (review != null) setState(() => review = null);
+                    },
+                    minLines: 2,
+                    maxLines: null,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1.5,
+                      color: AppColors.textPrimary,
+                    ),
+                    decoration: const InputDecoration(
+                      isCollapsed: true,
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.only(bottom: 8),
+                    ),
                   ),
                 ),
               ),
@@ -246,7 +265,8 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                         enabled:
                             !blocked &&
                             (v.text.trim().isNotEmpty ||
-                                draft.source['images'] != null),
+                                draft.addedImages.isNotEmpty ||
+                                draft.originalImages.isNotEmpty),
                         onSend: submit,
                         onStop: () {},
                       ),

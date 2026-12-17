@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,13 @@ import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/chat/widgets/assistant_text.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/ide/ide_notifications.dart';
+import 'package:baocode/ide/ide_status_bar.dart' show IdeStatusBar;
+import 'package:baocode/chat/composer/composer_embeds.dart'
+    show ComposerImageChip;
+import 'package:baocode/chat/widgets/image_thumbnails.dart'
+    show ImageThumbnails;
+import 'package:baocode/ide/ide_hover.dart' show IdeHover, IdeHoverBox;
+import 'package:baocode/ide/ide_modal.dart' show IdeModal, IdeModalSurface;
 import 'package:baocode/chat/widgets/turn_footer.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
 import 'package:baocode/chat/widgets/fold_line.dart';
@@ -17,6 +25,7 @@ import 'package:baocode/chat/panels/activity_strip.dart';
 import 'package:baocode/chat/agent_view.dart';
 import 'package:baocode/chat/widgets/agent_step.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/code_font.dart';
 import 'package:baocode/theme/material_file_icons.dart' show FileIcon;
 import 'package:baocode/search/search_palette.dart';
 import 'package:baocode/ide/ide_switch.dart';
@@ -278,15 +287,63 @@ void main() {
     await tester.tap(find.byType(BackToChatButton));
     await tester.pumpAndSettle();
     expect(find.text('unsent'), findsOneWidget);
-    await tester.binding.setSurfaceSize(const Size(480, 490));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(480, 490);
+    addTearDown(tester.view.reset);
     await tester.pumpAndSettle();
+    final files = find.descendant(
+      of: find.byType(RemoteRail),
+      matching: find.byIcon(Codicons.files),
+    );
+    await tester.tap(files);
+    await tester.pumpAndSettle();
+    final modal = find.byType(IdeModalSurface);
+    expect(modal, findsOneWidget);
+    final frame = tester.getRect(modal);
+    expect(frame.left, greaterThanOrEqualTo(16));
+    expect(frame.bottom, lessThan(490));
+    expect(
+      find.ancestor(
+        of: find.byType(RemotePanel),
+        matching: find.byType(IdeModal),
+      ),
+      findsOneWidget,
+    );
+    final heading = find.descendant(
+      of: find.byType(RemotePanel),
+      matching: find.text('Project'),
+    );
+    expect(
+      find.ancestor(of: heading, matching: find.byType(IdeHover)),
+      findsOneWidget,
+    );
+    final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await pointer.moveTo(tester.getCenter(heading));
+    await tester.pump(const Duration(milliseconds: 550));
+    await tester.pumpAndSettle();
+    expect(find.byType(IdeHoverBox), findsOneWidget);
+    await pointer.removePointer();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(RemotePanel), findsNothing);
+    expect(find.text('unsent'), findsOneWidget);
+    final longToast = notices.notify(
+      IdeSeverity.info,
+      '长通知内容用于验证滚动和按钮位置。' * 50,
+      primary: [IdeNotificationAction('关闭通知', () {})],
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getBottomRight(find.text('关闭通知')).dy, lessThan(490));
+    await tester.tap(find.text('关闭通知'));
+    await tester.pumpAndSettle();
+    expect(notices.isToast(longToast), isFalse);
     expect(center, findsOneWidget);
     await tester.tap(find.descendant(of: center, matching: find.text('搜索')));
     await tester.pumpAndSettle();
     expect(find.byType(SearchPalette), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
-    await tester.binding.setSurfaceSize(null);
+    tester.view.reset();
     await tester.pumpAndSettle();
     await c.open('three', 'p');
     await tester.pumpAndSettle();
@@ -294,6 +351,98 @@ void main() {
     sessions(['two', 'three']);
     await tester.pumpAndSettle();
     expect(state.value, (back: false, forward: false));
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  });
+
+  testWidgets('bot messages surround folded tools and offer private replies', (
+    tester,
+  ) async {
+    final c = TestController(
+      LinkStore(File('unused'), LinkIdentity.generate()),
+    );
+    await tester.runAsync(WorkbenchThemeService.instance.initialize);
+    await tester.pumpWidget(BaoApp(c, discover: false));
+    c.device = c.store.key.id;
+    c.online = true;
+    c.state = LinkState.fromJson({
+      'bots': [
+        {'id': 'b', 'name': '小宝', 'session': 's'},
+      ],
+      'projects': [
+        {'id': 'p', 'name': 'Project'},
+      ],
+      'sessions': [
+        {
+          'id': 'remote',
+          'alias': 'permanent',
+          'project': 'p',
+          'title': 'Demo chat',
+        },
+      ],
+    });
+    await c.open('s', null, botId: 'b');
+    c.items = [
+      {'t': 'user', 'text': '帮我看看这个问题', 'worked': 49000},
+      {'t': 'text', 'text': '<bot_say>我先看看原文。</bot_say>'},
+      {'t': 'tool', 'kind': 'read', 'target': 'demo.txt'},
+      {
+        't': 'text',
+        'text': '<bot_say>有可能。</bot_say>\n<bot_say>这是第二条消息。</bot_say>\n<bot_suggest>继续检查</bot_suggest><bot_suggest>还有别的原因吗？</bot_suggest>',
+        'final': true,
+      },
+    ];
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    final fold = find.byType(WorkFoldLine);
+    expect(fold, findsOneWidget);
+    expect(
+      tester.widget<WorkFoldLine>(fold).worked,
+      const Duration(seconds: 49),
+    );
+    expect(
+      tester.getTopLeft(find.text('我先看看原文。')).dy,
+      lessThan(tester.getTopLeft(fold).dy),
+    );
+    expect(
+      tester.getTopLeft(fold).dy,
+      lessThan(tester.getTopLeft(find.text('有可能。')).dy),
+    );
+    expect(find.text('这是第二条消息。'), findsOneWidget);
+    expect(find.textContaining('<bot_'), findsNothing);
+    await tester.enterText(find.byType(TextField).last, 'draft');
+    await tester.pumpAndSettle();
+    expect(find.text('继续检查'), findsNothing);
+    await tester.enterText(find.byType(TextField).last, '');
+    await tester.pumpAndSettle();
+    expect(find.text('还有别的原因吗？'), findsOneWidget);
+    await tester.tap(find.text('继续检查'));
+    await tester.pumpAndSettle();
+    final request = c.queueCalls.single.$2;
+    expect(request['text'], '继续检查');
+    expect(request['bot'], 'b');
+    expect(request['suggest'], true);
+    c.items = [
+      ...c.items,
+      {'t': 'user', 'text': '继续检查'},
+      {
+        't': 'text',
+        'text': '<bot_narrate>翻看记录</bot_narrate><bot_show_chat>permanent</bot_show_chat>',
+        'final': true,
+      },
+    ];
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('还有别的原因吗？'), findsNothing);
+    expect(find.text('翻看记录'), findsOneWidget);
+    final card = find.descendant(
+      of: find.byType(ChatHistoryView),
+      matching: find.text('Demo chat'),
+    );
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(c.session, 'remote');
+    expect(c.bot, isNull);
     await tester.pumpWidget(const SizedBox());
     c.dispose();
   });
@@ -421,22 +570,99 @@ void main() {
     await tester.pumpAndSettle();
     final field = find.byType(TextField).last;
     final input = tester.widget<TextField>(field).controller!;
+    String? choice;
+    List<dynamic>? nativeItems;
     Future<void> choose(String item, {double x = 8}) async {
+      choice = item;
+      nativeItems = null;
       await tester.tapAt(
         tester.getTopLeft(field) + Offset(x, 9),
         buttons: kSecondaryMouseButton,
         kind: PointerDeviceKind.mouse,
       );
       await tester.pumpAndSettle();
-      for (final label in ['剪切', '复制', '粘贴', '全选']) {
-        expect(find.text(label), findsOneWidget);
-      }
-      await tester.tap(find.text(item));
-      await tester.pumpAndSettle();
+      expect(nativeItems!.map((entry) => entry['label']), [
+        '剪切',
+        '复制',
+        '粘贴',
+        null,
+        '全选',
+      ]);
+      expect(nativeItems![3]['separator'], isTrue);
+      expect(nativeItems!.map((entry) => entry['key']), [
+        'x',
+        'c',
+        'v',
+        null,
+        'a',
+      ]);
     }
 
+    const window = MethodChannel('baocode/window');
+    final png = File('assets/app_icon.png').readAsBytesSync();
+    var hasImage = false;
+    Uint8List? copiedImage;
+    messenger.setMockMethodCallHandler(window, (call) async {
+      if (call.method == 'writePasteboardImage') {
+        copiedImage = call.arguments['bytes'];
+        return true;
+      }
+      if (call.method == 'showContextMenu') {
+        nativeItems = call.arguments['items'] as List;
+        final selected = nativeItems!.singleWhere(
+          (entry) => entry['label'] == choice,
+        );
+        expect(selected['enabled'], isTrue);
+        return selected['id'];
+      }
+      if (call.method == 'canPaste') return hasImage || clipboard.isNotEmpty;
+      if (call.method == 'readPasteboardImages') {
+        return [
+          if (hasImage) {'type': 'image/png', 'bytes': png},
+        ];
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+    c.update = LinkSessionUpdate.fromJson({
+      'session': 's',
+      'choices': [
+        {
+          'kind': 'model',
+          'selected': '0',
+          'options': [
+            for (var i = 0; i < ComposerPicker.searchFrom; i++)
+              {'id': '$i', 'label': 'Model $i'},
+          ],
+        },
+      ],
+    });
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('model')));
+    await tester.pumpAndSettle();
+    clipboard = 'Model 4';
     await choose('粘贴');
+    expect(tester.widget<TextField>(field).controller!.text, 'Model 4');
+    expect(input.text, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNWidgets(2));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    clipboard = 'draft';
+    await choose('粘贴');
+    expect(nativeItems![0]['enabled'], isFalse);
+    expect(nativeItems![1]['enabled'], isFalse);
+    expect(nativeItems![4]['enabled'], isFalse);
     expect(input.text, 'draft');
+    await tester.tap(find.text('编辑').first);
+    await tester.pumpAndSettle();
+    expect(find.text(Platform.isMacOS ? '⌘A' : 'Ctrl+A'), findsOneWidget);
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
+    expect(input.selection.textInside(input.text), 'draft');
     await choose('全选');
     expect(input.selection.textInside(input.text), 'draft');
     clipboard = '';
@@ -451,6 +677,132 @@ void main() {
     await choose('粘贴', x: 160);
     expect(input.text, 'abc!');
     expect(c.drafts[c.selection]!.text, 'abc!');
+    hasImage = true;
+    Future<void> paste() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
+    clipboard = '';
+    await paste();
+    final images = c.drafts[c.selection]!.images;
+    expect(images, hasLength(1));
+    expect(images.single['type'], 'image/png');
+    expect(base64Decode(images.single['data']), png);
+    expect(input.text, 'abc!');
+    await choose('粘贴');
+    expect(images, hasLength(2));
+    final chips = find.byType(ComposerImageChip);
+    expect(chips, findsNWidgets(2));
+    await tester.tapAt(
+      tester.getCenter(chips.first),
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制图片', findRichText: true));
+    await tester.pumpAndSettle();
+    expect(copiedImage, png);
+    await tester.tapAt(tester.getCenter(chips.first));
+    await tester.pumpAndSettle();
+    final gallery = find.byType(InteractiveViewer);
+    expect(gallery, findsOneWidget);
+    final picture = find.descendant(of: gallery, matching: find.byType(Image));
+    final fallback = tester.widget<Image>(picture).errorBuilder!(
+      tester.element(picture),
+      const FormatException('bad image'),
+      null,
+    );
+    expect((fallback as Icon).icon, Codicons.fileMedia);
+    await tester.tap(find.byKey(const ValueKey('image-next')));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(images, hasLength(2));
+    await tester.tap(find.byKey(const ValueKey('remove-image-1')));
+    await tester.pumpAndSettle();
+    expect(images, hasLength(1));
+    await choose('粘贴');
+    expect(images, hasLength(2));
+    expect(c.queueCalls, isEmpty);
+    hasImage = false;
+    clipboard = 'xyz';
+    input.selection = const TextSelection(baseOffset: 0, extentOffset: 3);
+    await paste();
+    expect(input.text, 'xyz!');
+    expect(images, hasLength(2));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(c.queueCalls.single.$2['images'], hasLength(2));
+    expect(images, isEmpty);
+    hasImage = true;
+    c.items = [
+      {
+        't': 'user',
+        'text': 'original',
+        'images': [
+          {
+            'type': 'image/png',
+            'name': 'before.png',
+            'data': base64Encode(png),
+          },
+        ],
+      },
+    ];
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(UserMessageBubble));
+    await tester.pumpAndSettle();
+    final editor = find.byKey(const ValueKey('edit-sent-text'));
+    final editing = tester.widget<TextField>(editor).controller!;
+    nativeItems = null;
+    choice = '全选';
+    await tester.tap(
+      editor,
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(nativeItems!.first['label'], '剪切');
+    expect(editing.selection.textInside(editing.text), editing.text);
+    await paste();
+    expect(images, isEmpty);
+    expect(
+      find.descendant(
+        of: find.byType(InlineMessageEditor),
+        matching: find.byType(ImageThumbnails),
+      ),
+      findsWidgets,
+    );
+    expect(find.byKey(const ValueKey('remove-image-0')), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(c.edited!['text'], 'original');
+    expect((c.edited!['images'] as List).map((image) => image['name']), [
+      'before.png',
+      '图片.png',
+    ]);
+    final pending = Completer<void>();
+    var reading = false;
+    messenger.setMockMethodCallHandler(window, (call) async {
+      if (call.method != 'readPasteboardImages') return null;
+      reading = true;
+      await pending.future;
+      return [
+        {'type': 'image/png', 'bytes': png},
+      ];
+    });
+    await tester.tap(field);
+    await paste();
+    expect(reading, isTrue);
+    await c.open('other', 'p');
+    await tester.pumpAndSettle();
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(images, isEmpty);
+    expect(c.drafts[c.selection]!.images, isEmpty);
     await tester.pumpWidget(const SizedBox());
     c.dispose();
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
@@ -483,13 +835,16 @@ void main() {
     c.items = [
       {'t': 'user', 'text': 'Working'},
     ];
-    const first = {
+    final queuedPng = base64Encode(
+      File('assets/app_icon.png').readAsBytesSync(),
+    );
+    final first = {
       'id': 'a',
       'item': {
         't': 'user',
         'text': 'one\ntwo\n[Image #2]',
         'images': [
-          {'name': 'image.png', 'n': 2, 'type': 'image/png', 'data': 'AQID'},
+          {'name': 'image.png', 'n': 2, 'type': 'image/png', 'data': queuedPng},
         ],
       },
     };
@@ -553,7 +908,7 @@ void main() {
       tester.widget<TextField>(composer).controller!.text,
       'draft one\ntwo',
     );
-    expect(find.text('image.png'), findsOneWidget);
+    expect(find.byType(ComposerImageChip), findsOneWidget);
     queue([second]);
     await tester.pumpAndSettle();
     expect(find.text('1 条排队中 · 当前任务结束后依次发送'), findsOneWidget);
@@ -568,7 +923,7 @@ void main() {
         .$2;
     expect(sent['text'], 'draft one\ntwo');
     expect(sent['images'], [
-      {'type': 'image/png', 'data': 'AQID', 'name': 'image.png'},
+      {'type': 'image/png', 'data': queuedPng, 'name': 'image.png'},
     ]);
     expect(c.queueCalls.last.$1, LinkMethods.moveQueued);
     expect(c.queueCalls.last.$2, {'session': 's', 'id': 'new', 'index': 0});
@@ -905,6 +1260,19 @@ void main() {
       );
       expect(body, findsOneWidget);
       expect(action, findsOneWidget);
+      final toast = find.byType(IdeNotificationToasts);
+      final toastContext = tester.element(toast);
+      expect(Overlay.maybeOf(toastContext), isNotNull);
+      expect(Navigator.maybeOf(toastContext), isNotNull);
+      expect(IdeNotificationsScope.maybeOf(toastContext), same(notices));
+      expect(
+        tester.getBottomRight(toast).dx,
+        closeTo(tester.view.physicalSize.width - 8, 1),
+      );
+      expect(
+        tester.getBottomRight(toast).dy,
+        closeTo(tester.view.physicalSize.height - 12, 1),
+      );
       await shot('notification-$variant');
       for (final target in [body, action]) {
         final style = DefaultTextStyle.of(tester.element(target)).style;
@@ -1003,6 +1371,12 @@ void main() {
     );
     await tester.tap(modePicker);
     await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(floating, findsOneWidget);
+    expect(find.text('Plan'), findsNothing);
+    await tester.tap(modePicker);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Plan').last);
     await tester.pumpAndSettle();
     expect(floating, findsOneWidget);
@@ -1065,16 +1439,84 @@ void main() {
     await tester.tap(find.bySemanticsLabel('全部展开'));
     await tester.pumpAndSettle();
     expect(firstSession, findsOneWidget);
+    final sessionMouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+    );
+    await sessionMouse.addPointer(location: tester.getCenter(firstSession));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(find.text('模型：ChatGPT · GPT-6.3 Astra'), findsOneWidget);
+    await shot('session-hover');
+    await sessionMouse.removePointer();
+    await tester.pumpAndSettle();
     await tester.tap(bell);
     await tester.pumpAndSettle();
-    expect(find.text('全部标为已读'), findsOneWidget);
+    final attention = find.byKey(const ValueKey('sidebar-attention-popover'));
+    Finder inAttention(String text) =>
+        find.descendant(of: attention, matching: find.text(text));
+    expect(inAttention('全部标为已读'), findsOneWidget);
+    expect(inAttention('新回复'), findsOneWidget);
     await shot('sidebar-attention');
-    await tester.tap(find.text('全部标为已读'));
+    await tester.tap(inAttention('全部标为已读'));
     await tester.pumpAndSettle();
     expect(c.isUnread(c.state!.sessions[1]), isFalse);
+    expect(inAttention('全部标为已读'), findsNothing);
+    expect(inAttention('新回复'), findsNothing);
+    final allSessions = c.state!;
+    final scale = CodeFont.uiScale.value;
+    CodeFont.uiScale.value = 110;
+    c.state = LinkState.fromJson({
+      'projects': [allSessions.projects.first.toJson()],
+      'sessions': [
+        {
+          ...allSessions.sessions.first.toJson(),
+          'unread': false,
+          'updated': DateTime.now()
+              .subtract(const Duration(minutes: 9))
+              .millisecondsSinceEpoch,
+        },
+      ],
+    });
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    final title = inAttention('优化文件搜索体验');
+    final project = inAttention('BaoCode');
+    final time = inAttention('9分钟');
+    expect(tester.getSize(attention).width, 312);
+    expect(tester.widget<Text>(title).style!.fontSize, 12.5);
+    expect(tester.widget<Text>(title).style!.fontWeight, FontWeight.w400);
+    expect(tester.widget<Text>(project).style!.fontSize, 11);
+    expect(tester.getCenter(time).dy, closeTo(tester.getCenter(title).dy, 1));
+    expect(
+      tester.getTopLeft(project).dy,
+      greaterThan(tester.getCenter(title).dy),
+    );
+    expect(
+      find.descendant(
+        of: attention,
+        matching: find.byIcon(Icons.folder_outlined),
+      ),
+      findsOneWidget,
+    );
+    await shot('sidebar-attention-single');
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    expect(attention, findsNothing);
+    CodeFont.uiScale.value = scale;
+    c.state = allSessions;
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(1220, 350);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('按项目'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('已置顶').last);
+    await tester.pumpAndSettle();
+    expect(find.text('已置顶').last.hitTestable(), findsOneWidget);
+    await tester.ensureVisible(find.text('日期'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('日期'));
+    tester.view.physicalSize = const Size(1220, 760);
     await tester.pumpAndSettle();
     expect(find.text('按日期'), findsOneWidget);
     expect(firstSession, findsOneWidget);
@@ -1163,6 +1605,15 @@ void main() {
         ? LogicalKeyboardKey.metaLeft
         : LogicalKeyboardKey.controlLeft;
     await tester.sendKeyDownEvent(searchModifier);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(searchModifier);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SearchPalette>(palette).filter, SearchFilter.agents);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(searchModifier);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
     await tester.sendKeyUpEvent(searchModifier);
     await tester.pumpAndSettle();
@@ -1250,6 +1701,33 @@ void main() {
     expect(find.byType(RemotePanel), findsOneWidget);
     expect(find.byType(ChatHistoryView), findsNothing);
     await shot('fast-ide');
+    await tester.tap(find.text('查看').first);
+    await tester.pumpAndSettle();
+    expect(find.text('自动换行'), findsOneWidget);
+    expect(find.text('缩略图'), findsOneWidget);
+    expect(find.text('隐藏侧边栏'), findsNothing);
+    await tester.tapAt(const Offset(600, 450));
+    await tester.pumpAndSettle();
+    toast('文件预览已更新');
+    await tester.pumpAndSettle();
+    final status = find.byType(IdeStatusBar);
+    await tester.tap(
+      find.descendant(of: status, matching: find.byIcon(Codicons.bellDot)),
+    );
+    await tester.pumpAndSettle();
+    expect(notices.centerVisible, isTrue);
+    expect(notices.unread, 0);
+    expect(
+      find.descendant(
+        of: find.byType(IdeNotificationsCenter),
+        matching: find.text('文件预览已更新'),
+      ),
+      findsOneWidget,
+    );
+    await shot('ide-notifications');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(notices.centerVisible, isFalse);
     await tester.tap(find.byType(BackToChatButton));
     await tester.pumpAndSettle();
     expect(find.byType(ChatHistoryView), findsOneWidget);
@@ -1315,11 +1793,29 @@ void main() {
     await tester.tap(find.text('逐项批准'));
     await tester.pumpAndSettle();
     expect(c.chosen, containsPair('option', 'default'));
+    await tester.tap(find.text('编辑').first);
+    await tester.pumpAndSettle();
+    await shot('header-edit');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('全选'), findsNothing);
+    final composerField = find.byType(TextField).last;
+    await tester.enterText(composerField, 'unsent draft');
+    final sentBefore = c.queueCalls.length;
     await tester.tap(find.byKey(const ValueKey('mode')));
     await tester.pumpAndSettle();
     await shot('mode030');
-    await tester.tapAt(const Offset(600, 450));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
+    expect(c.chosen, containsPair('option', 'ask'));
+    expect(c.queueCalls, hasLength(sentBefore));
+    expect(
+      tester.widget<TextField>(composerField).controller!.text,
+      'unsent draft',
+    );
+    await tester.enterText(composerField, '');
     await tester.tap(find.byKey(const ValueKey('model')));
     await tester.pumpAndSettle();
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -1367,17 +1863,6 @@ void main() {
     expect(find.byType(Dialog), findsNothing);
     await shot('edit030');
     final editor = find.byKey(const ValueKey('edit-sent-text'));
-    final editing = tester.widget<TextField>(editor).controller!;
-    await tester.tap(
-      editor,
-      buttons: kSecondaryMouseButton,
-      kind: PointerDeviceKind.mouse,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('剪切'), findsOneWidget);
-    await tester.tap(find.text('全选'));
-    await tester.pumpAndSettle();
-    expect(editing.selection.textInside(editing.text), editing.text);
     await tester.enterText(editor, 'Replacement text');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -1497,6 +1982,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('重命名'), findsOneWidget);
+    expect(find.text('复制会话 ID'), findsOneWidget);
     await shot('menu-dark');
     await tester.tapAt(const Offset(600, 450));
     await tester.pumpAndSettle();
@@ -1518,7 +2004,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('新对话').first);
     await tester.pumpAndSettle();
-    expect(find.text('新对话 · 选择项目'), findsOneWidget);
+    final projectTitle = find.text('新对话 · 选择项目');
+    expect(tester.widget<Text>(projectTitle).style!.fontSize, 13);
+    expect(
+      tester.widget<Text>(projectTitle).style!.fontWeight,
+      FontWeight.w600,
+    );
+    expect(
+      find.ancestor(of: projectTitle, matching: find.byType(IdeModalSurface)),
+      findsOneWidget,
+    );
+    await shot('project-picker');
     await tester.tap(find.text('dashboard').last);
     await tester.pumpAndSettle();
     expect(c.project, 'dashboard');

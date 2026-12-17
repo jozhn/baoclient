@@ -75,7 +75,10 @@ extension _WorkspaceHeader on _WorkbenchState {
     return true;
   }
 
-  Widget workspaceBody({required List<Widget> children}) => MouseNavigation(
+  Widget workspaceBody({
+    required List<Widget> children,
+    ProjectInfo? project,
+  }) => MouseNavigation(
     onBack: () => navigate(true),
     onForward: () => navigate(false),
     child: Stack(
@@ -89,15 +92,43 @@ extension _WorkspaceHeader on _WorkbenchState {
           ),
         ),
         if (fastIde)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
-            child: RemotePanel(
-              c,
-              key: ValueKey((c.selection, previewRevision)),
-              initialFile: previewPath,
-              changes: panelName == '变更',
-              onClose: closeDock,
-            ),
+          Column(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: RemotePanel(
+                    c,
+                    key: ValueKey((c.selection, previewRevision)),
+                    initialFile: previewPath,
+                    changes: panelName == '变更',
+                    onClose: closeDock,
+                  ),
+                ),
+              ),
+              ListenableBuilder(
+                listenable: notices,
+                builder: (context, _) => IdeStatusBar(
+                  left: [
+                    if (project != null)
+                      IdeStatusBarItem(
+                        project.branch ?? project.name,
+                        icon: project.branch == null
+                            ? Codicons.folder
+                            : Codicons.gitBranch,
+                        tooltip: project.path,
+                      ),
+                  ],
+                  right: [
+                    IdeStatusBarItem(clientEnglish ? 'Read-only' : '只读'),
+                    ideNotificationsStatusItem(
+                      notices,
+                      l10n: AppLocalizations.of(context),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
       ],
     ),
@@ -110,7 +141,9 @@ extension _WorkspaceHeader on _WorkbenchState {
   ) {
     final l10n = AppLocalizations.of(context)!;
     final compact = width < 760;
-    final menus = HeaderMenuBar(items: commands, compact: compact);
+    final menus = TextFieldTapRegion(
+      child: HeaderMenuBar(items: commands, compact: compact),
+    );
     final toggle = tool(
       fastIde
           ? Codicons.commentDiscussion
@@ -119,9 +152,7 @@ extension _WorkspaceHeader on _WorkbenchState {
           : Codicons.layoutSidebarLeftOff,
       fastIde
           ? l10n.workspaceBackToChat
-          : expanded
-          ? ui('收起侧栏')
-          : ui('展开侧栏'),
+          : '${expanded ? ui('收起侧栏') : ui('展开侧栏')} (${primaryKey}B)',
       fastIde ? closeDock : toggleRail,
     );
     return PreferredSize(
@@ -166,7 +197,7 @@ extension _WorkspaceHeader on _WorkbenchState {
                                 ? project.name
                                 : l10n.sidebarSearch,
                             tooltip: fastIde && project != null
-                                ? l10n.ideSearchProject(project.name)
+                                ? '${l10n.ideSearchProject(project.name)} (${primaryKey}P)'
                                 : ChatKeys.titleWithKey(
                                     l10n.sidebarSearch,
                                     ChatCommandIds.search,
@@ -187,7 +218,11 @@ extension _WorkspaceHeader on _WorkbenchState {
                   const SizedBox(width: 8),
                   if (project != null && width >= 540)
                     fastIde
-                        ? BackToChatButton(onPressed: closeDock)
+                        ? IdeHover(
+                            message:
+                                '${l10n.workspaceBackToChat} ($ideShortcut)',
+                            child: BackToChatButton(onPressed: closeDock),
+                          )
                         : OpenInEditorButton.remote(
                             project: Project(project.name, project.path),
                             onOpenIde: openFastIde,

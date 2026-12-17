@@ -131,6 +131,11 @@ const _english = <String, String>{
   '上下文': 'Context',
   '目标': 'Goal',
   '群聊仅支持 8 MB 内的图片': 'Group chats accept images up to 8 MB.',
+  '粘贴的单张图片不能超过 8 MB': 'Each pasted image must be 8 MB or smaller.',
+  '单张图片不能超过 8 MB，每次粘贴总计不能超过 32 MB。':
+      'Paste up to 8 MB per image and 32 MB in total at a time.',
+  '无法读取剪贴板图片，请重新复制后再试。':
+      'Could not read the clipboard image. Copy it again and retry.',
   '上传': 'Upload',
   '开始执行计划': 'Start plan',
   '正在加载对话…': 'Loading chat…',

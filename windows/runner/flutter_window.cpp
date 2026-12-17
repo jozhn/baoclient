@@ -5,8 +5,7 @@
 #include <vector>
 #include <commctrl.h>
 #include <dwmapi.h>
-#include <wincodec.h>
-#include <wrl/client.h>
+#include "clipboard_images.h"
 #include <cstring>
 #include <windowsx.h>
 #include <shellapi.h>
@@ -64,151 +63,6 @@ void ApplyWindowBlur(HWND window, bool enabled) {
   }
 }
 
-// BaoCode clipboard_images.cpp, PNG output for Copy reply as image.
-using Microsoft::WRL::ComPtr;
-constexpr LONGLONG kMaxImageBytes = 64 * 1024 * 1024;
-
-ComPtr<IWICImagingFactory> ImagingFactory() {
-  ComPtr<IWICImagingFactory> factory;
-  ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                     IID_PPV_ARGS(&factory));
-  return factory;
-}
-
-ComPtr<IWICBitmapFrameDecode> FrameFromBytes(
-    IWICImagingFactory* factory, const std::vector<uint8_t>& bytes) {
-  ComPtr<IWICStream> stream;
-  if (factory == nullptr || bytes.empty() ||
-      bytes.size() > static_cast<size_t>(kMaxImageBytes) ||
-      FAILED(factory->CreateStream(&stream))) {
-    return nullptr;
-  }
-  // The decoder reads under it, which is why the bytes are not const.
-  auto* data = const_cast<BYTE*>(bytes.data());
-  if (FAILED(stream->InitializeFromMemory(data,
-                                          static_cast<DWORD>(bytes.size())))) {
-    return nullptr;
-  }
-  ComPtr<IWICBitmapDecoder> decoder;
-  if (FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr,
-                                              WICDecodeMetadataCacheOnDemand,
-                                              &decoder))) {
-    return nullptr;
-  }
-  ComPtr<IWICBitmapFrameDecode> frame;
-  if (FAILED(decoder->GetFrame(0, &frame))) {
-    return nullptr;
-  }
-  return frame;
-}
-
-
-// |source| as a device-independent bitmap with alpha, what CF_DIBV5 holds:
-// a BITMAPV5HEADER, then 32-bit BGRA rows, the bottom one first, as readers
-// of the clipboard expect. Empty when it cannot be converted.
-std::vector<uint8_t> DibV5From(IWICImagingFactory* factory,
-                               IWICBitmapSource* source) {
-  if (factory == nullptr) {
-    return {};
-  }
-  ComPtr<IWICFormatConverter> converted;
-  if (FAILED(factory->CreateFormatConverter(&converted)) ||
-      FAILED(converted->Initialize(source, GUID_WICPixelFormat32bppBGRA,
-                                    WICBitmapDitherTypeNone, nullptr, 0.0,
-                                    WICBitmapPaletteTypeCustom))) {
-    return {};
-  }
-  UINT width = 0;
-  UINT height = 0;
-  if (FAILED(converted->GetSize(&width, &height)) || width == 0 ||
-      height == 0) {
-    return {};
-  }
-  const UINT stride = width * 4;
-  const ULONGLONG size = static_cast<ULONGLONG>(stride) * height;
-  if (size > static_cast<ULONGLONG>(kMaxImageBytes)) {
-    return {};
-  }
-  // Read top row first, as WIC gives them, then laid in bottom up.
-  std::vector<uint8_t> rows(static_cast<size_t>(size));
-  if (FAILED(converted->CopyPixels(nullptr, stride,
-                                   static_cast<UINT>(size), rows.data()))) {
-    return {};
-  }
-
-  std::vector<uint8_t> dib(sizeof(BITMAPV5HEADER) + rows.size());
-  BITMAPV5HEADER header = {};
-  header.bV5Size = sizeof(BITMAPV5HEADER);
-  header.bV5Width = static_cast<LONG>(width);
-  header.bV5Height = static_cast<LONG>(height);
-  header.bV5Planes = 1;
-  header.bV5BitCount = 32;
-  header.bV5Compression = BI_BITFIELDS;
-  header.bV5SizeImage = static_cast<DWORD>(size);
-  header.bV5RedMask = 0x00FF0000;
-  header.bV5GreenMask = 0x0000FF00;
-  header.bV5BlueMask = 0x000000FF;
-  header.bV5AlphaMask = 0xFF000000;
-  header.bV5CSType = LCS_sRGB;
-  header.bV5Intent = LCS_GM_IMAGES;
-  std::memcpy(dib.data(), &header, sizeof(header));
-  uint8_t* pixels = dib.data() + sizeof(header);
-  for (UINT row = 0; row < height; row++) {
-    std::memcpy(pixels + static_cast<size_t>(height - 1 - row) * stride,
-                rows.data() + static_cast<size_t>(row) * stride, stride);
-  }
-  return dib;
-}
-
-// |bytes| in movable global memory, for SetClipboardData; null when there is
-// no memory for them.
-HGLOBAL GlobalFrom(const std::vector<uint8_t>& bytes) {
-  HGLOBAL global = ::GlobalAlloc(GMEM_MOVEABLE, bytes.size());
-  if (global == nullptr) {
-    return nullptr;
-  }
-  void* data = ::GlobalLock(global);
-  if (data == nullptr) {
-    ::GlobalFree(global);
-    return nullptr;
-  }
-  std::memcpy(data, bytes.data(), bytes.size());
-  ::GlobalUnlock(global);
-  return global;
-}
-
-// Puts |bytes| on the open clipboard as |format|; whether it took them (it
-// owns them then).
-bool SetClipboardBytes(UINT format, const std::vector<uint8_t>& bytes) {
-  HGLOBAL global = GlobalFrom(bytes);
-  if (global == nullptr) {
-    return false;
-  }
-  if (::SetClipboardData(format, global) == nullptr) {
-    ::GlobalFree(global);
-    return false;
-  }
-  return true;
-}
-
-bool CopyReplyPng(HWND owner, const std::vector<uint8_t>& bytes) {
-  ComPtr<IWICImagingFactory> factory = ImagingFactory();
-  ComPtr<IWICBitmapFrameDecode> frame = FrameFromBytes(factory.Get(), bytes);
-  if (frame == nullptr) {
-    return false;
-  }
-  const std::vector<uint8_t> dib = DibV5From(factory.Get(), frame.Get());
-  if (dib.empty()) {
-    return false;
-  }
-
-  if (!::OpenClipboard(owner)) return false;
-  const bool written = ::EmptyClipboard() && SetClipboardBytes(CF_DIBV5, dib);
-  if (written) SetClipboardBytes(::RegisterClipboardFormatW(L"PNG"), bytes);
-  ::CloseClipboard();
-  return written;
-}
-
 std::wstring WideText(const std::string& text) {
   if (text.empty() || text.find('\0') != std::string::npos) return {};
   const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
@@ -226,6 +80,58 @@ const T* Field(const flutter::EncodableMap* args, const char* key) {
   if (!args) return nullptr;
   const auto it = args->find(flutter::EncodableValue(key));
   return it == args->end() ? nullptr : std::get_if<T>(&it->second);
+}
+
+flutter::EncodableValue ShowContextMenu(HWND hwnd,
+                                        const flutter::EncodableMap* args) {
+  const auto* items = Field<flutter::EncodableList>(args, "items");
+  const auto* x = Field<double>(args, "x");
+  const auto* y = Field<double>(args, "y");
+  if (!items || items->empty() || !x || !y) return flutter::EncodableValue();
+
+  // Flutter sends logical client coordinates. Windows expects screen pixels.
+  const double scale = GetDpiForWindow(hwnd) / 96.0;
+  POINT at{static_cast<LONG>(*x * scale), static_cast<LONG>(*y * scale)};
+  if (!ClientToScreen(hwnd, &at)) return flutter::EncodableValue();
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return flutter::EncodableValue();
+
+  // Command zero is reserved for cancellation. Separators need no command.
+  std::vector<std::string> ids;
+  for (const auto& value : *items) {
+    const auto* item = std::get_if<flutter::EncodableMap>(&value);
+    const auto* separator = Field<bool>(item, "separator");
+    if (separator && *separator) {
+      AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+      continue;
+    }
+    const auto* id = Field<std::string>(item, "id");
+    const auto* label = Field<std::string>(item, "label");
+    if (!id || !label) continue;
+    auto text = WideText(*label);
+    if (const auto* key = Field<std::string>(item, "key")) {
+      const auto shortcut = WideText(*key);
+      if (!shortcut.empty()) text += L"\tCtrl+" + shortcut;
+    }
+    // A single ampersand would turn the next character into a mnemonic.
+    for (size_t i = 0; (i = text.find(L'&', i)) != std::wstring::npos; i += 2)
+      text.insert(i, 1, L'&');
+    const auto* enabled = Field<bool>(item, "enabled");
+    const UINT flags = MF_STRING | (enabled && !*enabled ? MF_GRAYED : 0);
+    if (AppendMenuW(menu, flags, ids.size() + 1, text.c_str()))
+      ids.push_back(*id);
+  }
+
+  int chosen = 0;
+  if (!ids.empty()) {
+    SetForegroundWindow(hwnd);
+    chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN |
+                                       TPM_TOPALIGN, at.x, at.y, hwnd, nullptr);
+  }
+  DestroyMenu(menu);
+  if (chosen <= 0 || static_cast<size_t>(chosen) > ids.size())
+    return flutter::EncodableValue();
+  return flutter::EncodableValue(ids[static_cast<size_t>(chosen) - 1]);
 }
 
 struct WavSound {
@@ -500,15 +406,39 @@ bool FlutterWindow::OnCreate() {
       result->Success();
       return;
     }
+    if (call.method_name() == "showContextMenu") {
+      const auto* args = call.arguments()
+          ? std::get_if<flutter::EncodableMap>(call.arguments()) : nullptr;
+      result->Success(ShowContextMenu(GetHandle(), args));
+      return;
+    }
+    if (call.method_name() == "canPaste") {
+      result->Success(Value(ClipboardHasContent()));
+      return;
+    }
+    if (call.method_name() == "readPasteboardImages") {
+      flutter::EncodableList images;
+      size_t total = 0;
+      for (auto& image : ClipboardImages()) {
+        total += image.bytes.size();
+        if (image.bytes.size() > 8 * 1024 * 1024 || total > 32 * 1024 * 1024) {
+          result->Error("image_too_large", "Clipboard image limit exceeded");
+          return;
+        }
+        flutter::EncodableMap entry;
+        entry[Value("bytes")] = Value(std::move(image.bytes));
+        entry[Value("type")] = Value(image.media_type);
+        if (!image.name.empty()) entry[Value("name")] = Value(image.name);
+        images.emplace_back(std::move(entry));
+      }
+      result->Success(Value(std::move(images)));
+      return;
+    }
     if (call.method_name() == "writePasteboardImage" && call.arguments()) {
       const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-      const auto* bytes = args && args->count(Value("bytes"))
-          ? std::get_if<std::vector<uint8_t>>(&args->at(Value("bytes")))
-          : nullptr;
-      result->Success(Value(bytes && args->count(Value("type")) &&
-          std::get_if<std::string>(&args->at(Value("type"))) &&
-          std::get<std::string>(args->at(Value("type"))) == "image/png" &&
-          CopyReplyPng(GetHandle(), *bytes)));
+      const auto* bytes = Field<std::vector<uint8_t>>(args, "bytes");
+      const auto* type = Field<std::string>(args, "type");
+      result->Success(Value(bytes && type && WriteClipboardImage(GetHandle(), *bytes, *type)));
       return;
     }
     if (call.method_name() == "open" && call.arguments()) {

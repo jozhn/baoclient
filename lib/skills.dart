@@ -28,8 +28,17 @@ class _SkillsPageState extends State<SkillsPage> {
     ];
   }
 
+  late final SearchQueryDebouncer search;
+
+  @override
+  void initState() {
+    super.initState();
+    search = SearchQueryDebouncer(query, onChanged: () => setState(() {}));
+  }
+
   @override
   void dispose() {
+    search.dispose();
     query.dispose();
     super.dispose();
   }
@@ -176,15 +185,12 @@ class _SkillsPageState extends State<SkillsPage> {
                             ),
                           );
                         }
-                        return ValueListenableBuilder(
-                          valueListenable: query,
-                          builder: (_, value, _) => list(
-                            l,
-                            selected,
-                            snapshot.data!,
-                            value.text.trim().toLowerCase(),
-                            side,
-                          ),
+                        return list(
+                          l,
+                          selected,
+                          snapshot.data!,
+                          search.text.trim().toLowerCase(),
+                          side,
                         );
                       },
                     ),
@@ -242,6 +248,8 @@ class _SkillsPageState extends State<SkillsPage> {
         ),
       );
     }
+    final scopes = CustomizationScope.values.where(groups.containsKey);
+    final detailStyle = TextStyle(color: AppColors.textFaint, fontSize: 12);
     return ScrollEdgeFade(
       fadeLength: 28,
       child: ListView(
@@ -250,29 +258,40 @@ class _SkillsPageState extends State<SkillsPage> {
         children: [
           if (groups.isEmpty)
             Text(l.customizeNoMatches, style: SettingsText.description),
-          for (final scope in CustomizationScope.values)
+          for (final (i, scope) in scopes.indexed)
             if (groups[scope] case final rows?) ...[
-              SizedBox(height: scope == groups.keys.first ? 10 : 20),
+              SizedBox(height: i == 0 ? 10 : 20),
               SizedBox(
                 height: 26,
                 child: Row(
                   children: [
-                    Text(scope.label(l), style: SettingsText.label),
-                    const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        [
-                          rows.length,
-                          if (scope == CustomizationScope.project ||
-                              scope == CustomizationScope.local)
-                            ?selected?.name,
-                        ].join('  '),
-                        style: SettingsText.description.copyWith(
-                          color: AppColors.textFaint,
-                        ),
+                        scope.label(l),
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppColors.text,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 6),
+                    Text('${rows.length}', style: detailStyle),
+                    if (selected != null &&
+                        (scope == CustomizationScope.project ||
+                            scope == CustomizationScope.local)) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          selected.name,
+                          style: detailStyle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -332,6 +351,7 @@ class _SkillsPageState extends State<SkillsPage> {
               const SizedBox(height: 12),
               SelectableText(
                 item.description.isEmpty ? l.customizeEmpty : item.description,
+                contextMenuBuilder: ideInputMenu,
                 style: SettingsText.label,
               ),
             ],

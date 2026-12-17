@@ -8,6 +8,8 @@ import 'package:baoclient/client.dart';
 import 'package:baoclient/main.dart';
 import 'package:baocode/ide/ide_code_diff.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
+import 'package:baocode/ide/ide_menu.dart';
+import 'package:baocode/theme/ui_zoom.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/theme/codicons.dart';
 
@@ -142,6 +144,44 @@ void main() {
     matching: find.byWidgetPredicate((w) => w is Opacity && w.opacity == 0.55),
   );
 
+  testWidgets('dropdown touches the trigger edge under UI zoom', (
+    tester,
+  ) async {
+    for (final scale in [0.9, 1.1, 1.5]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (_, child) => UiZoom(scale: scale, child: child),
+          home: Scaffold(
+            body: Center(
+              child: IdeMenuButton(
+                icon: Icons.more_horiz,
+                tooltip: 'More',
+                entries: () => const [IdeMenuAction('Open')],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final trigger = find.byType(IdeMenuButton);
+      await tester.tap(trigger);
+      await tester.pumpAndSettle();
+      final panel = find
+          .ancestor(
+            of: find.text('Open', findRichText: true),
+            matching: find.byType(ClipRRect),
+          )
+          .first;
+      final top = tester.getTopLeft(panel);
+      final bottom = tester.getBottomLeft(trigger);
+      expect(top.dy, closeTo(bottom.dy + scale, 0.1)); // One-pixel menu border.
+      await tester.tapAt(const Offset(8, 8));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('disk entries augment the index lazily and remain searchable', (
     tester,
   ) async {
@@ -195,6 +235,79 @@ void main() {
     expect(c.peer.saved, isNull);
   });
 
+  testWidgets('tab hover and context menu use the remote project path', (
+    tester,
+  ) async {
+    final c = _Files();
+    await showTree(tester, c, initialFile: 'lib/app.dart');
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final tab = find.text('app.dart').last;
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(tester.getCenter(tab));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('/demo/lib/app.dart'), findsOneWidget);
+    await mouse.removePointer();
+    await tester.pumpAndSettle();
+    for (final (label, value) in [
+      ('复制路径', '/demo/lib/app.dart'),
+      ('复制相对路径', 'lib/app.dart'),
+      ('关闭', null),
+    ]) {
+      await tester.tap(tab, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      expect(find.text('另存为', findRichText: true), findsOneWidget);
+      await tester.tap(find.text(label, findRichText: true));
+      await tester.pumpAndSettle();
+      if (value != null) {
+        expect(copied, value);
+      }
+    }
+    expect(find.byType(IdeCodeEditor), findsNothing);
+    expect(find.text('app.dart'), findsOneWidget);
+  });
+
+  testWidgets('standalone preview shares diff, editor, refresh and close', (
+    tester,
+  ) async {
+    final c = _Files();
+    await showTree(tester, c);
+    final result = preview(
+      tester.element(find.byType(RemotePanel)),
+      c,
+      'lib/app.dart',
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(IdeCodeDiff), findsOneWidget);
+    expect(find.text('保留'), findsNothing);
+    expect(find.byIcon(Codicons.desktopDownload), findsOneWidget);
+    await tester.tap(find.byIcon(Codicons.diff));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<IdeCodeEditor>(find.byType(IdeCodeEditor)).readOnly,
+      isTrue,
+    );
+    await tester.tap(find.byIcon(Codicons.refresh).last);
+    await tester.pumpAndSettle();
+    expect(c.requests.where((r) => r.$1 == LinkMethods.read), hasLength(2));
+    await tester.tap(find.text('app.dart'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('关闭', findRichText: true));
+    await tester.pumpAndSettle();
+    await result;
+    expect(find.byType(RemotePanel), findsOneWidget);
+    expect(find.byType(IdeCodeDiff), findsNothing);
+  });
+
   const channel = MethodChannel('plugins.flutter.io/file_selector');
   testWidgets('right-clicking an ignored binary opens Save As with its name', (
     tester,
@@ -214,7 +327,22 @@ void main() {
       buttons: kSecondaryMouseButton,
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('另存为'));
+    final save = find.text('另存为', findRichText: true);
+    final copy = find.text('复制相对路径', findRichText: true);
+    expect(tester.getTopLeft(save).dy, lessThan(tester.getTopLeft(copy).dy));
+    final context = tester.element(save);
+    final style = DefaultTextStyle.of(context).style;
+    expect(style.fontSize, 13);
+    expect(style.fontWeight, FontWeight.w400);
+    expect(
+      style.fontFamily,
+      Theme.of(context).textTheme.bodyMedium!.fontFamily,
+    );
+    expect(
+      style.fontFamilyFallback,
+      Theme.of(context).textTheme.bodyMedium!.fontFamilyFallback,
+    );
+    await tester.tap(save);
     await tester.pumpAndSettle();
     expect(suggested, 'Demo.exe');
     expect(c.peer.saved, isNull);

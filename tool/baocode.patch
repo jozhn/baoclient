@@ -105,11 +105,12 @@ diff --git a/lib/chat/chat_history_view.dart b/lib/chat/chat_history_view.dart
 index 1a1942d..7d21f7d 100644
 --- a/lib/chat/chat_history_view.dart
 +++ b/lib/chat/chat_history_view.dart
-@@ -73,11 +73,23 @@ class ChatHistoryView extends StatefulWidget {
+@@ -73,11 +73,25 @@ class ChatHistoryView extends StatefulWidget {
      this.forkAfter,
      this.onQuote,
      this.onQuoteAside,
 +    this.messageEditor,
++    this.botMessage,
 +    this.inferDuration = false,
 +    this.collapseSummaries = false,
      this.underTitle = false,
@@ -126,17 +127,28 @@ index 1a1942d..7d21f7d 100644
 +
 +  /// Remote conversations default to a summary even for paged and live turns.
 +  final bool collapseSummaries;
++  final Widget? Function(ChatItem item)? botMessage;
    final double maxContentWidth;
  
    /// Whether a minimap of it shows in the margin beside its column (on
-@@ -209,6 +221,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+@@ -209,6 +223,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
        _feed.itemCount,
        _feed.itemAt,
        live: _feed.isStreaming,
 +      collapseSummaries: widget.collapseSummaries,
++      botChat: widget.botMessage != null,
      );
      _computeDateDividers();
      _liveFoldSummaries.clear();
+@@ -312,5 +328,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+   StepRow _rowAt(int index) {
+     final item = _shownAt(index);
++    if (widget.botMessage != null && item is AssistantTextItem && item.text.isEmpty) {
++      return (work: null, steps: null, item: false);
++    }
+     final row = _folds.rowAt(index, item, _isFoldOpen);
+     if (!_isLive(index) || !isQuickStep(item) || row.work != null) return row;
+     final steps = _folds.stepsAt(index);
 @@ -480,14 +493,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
        }
      }
@@ -374,6 +386,14 @@ index 1a1942d..7d21f7d 100644
                                      ? UserMessageViewer(
                                          text: _editingText,
                                          images: _editingImages,
+@@ -3925,6 +3985,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
+     Widget? shown;
+     if (row.item) {
+-      final view = ChatItemView(
++      final view = widget.botMessage?.call(item) ?? ChatItemView(
+         key: item is LiveStatusItem ? _statusKey : ValueKey(index),
+         item: item,
+         expanded: _isExpanded(index),
 @@ -3977,7 +4033,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                  crossAxisAlignment: CrossAxisAlignment.start,
                  children: [
@@ -444,6 +464,33 @@ index 7606507..886f62e 100644
          if (within(agent, const []) case final found?) return found;
        }
      }
+diff --git a/lib/chat/composer/composer_picker.dart b/lib/chat/composer/composer_picker.dart
+--- a/lib/chat/composer/composer_picker.dart
++++ b/lib/chat/composer/composer_picker.dart
+@@ -9,4 +9,5 @@
+ import '../../ide/ide_fuzzy.dart';
+ import '../../ide/ide_hover.dart';
++import '../../ide/ide_input.dart' show ideInputMenu;
+ import '../../ide/ide_menu.dart' show IdeMenuColors;
+ import '../../ide/ide_switch.dart';
+@@ -1399,5 +1400,9 @@
+                     label: placeholder,
+                     textField: true,
+-                    child: EditableText(
++                    child: TextField(
++                      decoration: null,
++                      autocorrect: false,
++                      enableSuggestions: false,
++                      contextMenuBuilder: ideInputMenu,
+                       controller: controller,
+                       focusNode: focusNode,
+@@ -1408,6 +1413,4 @@
+                       cursorColor: AppColors.text,
+                       cursorWidth: 1,
+-                      backgroundCursorColor: AppColors.textFaint,
+-                      selectionColor: themeColors['editor.selectionBackground'],
+                       maxLines: 1,
+                       onSubmitted: onSubmitted,
 diff --git a/lib/chat/composer/composer.dart b/lib/chat/composer/composer.dart
 index fae22d5..eaea503 100644
 --- a/lib/chat/composer/composer.dart
@@ -627,14 +674,49 @@ diff --git a/lib/chat/step_folds.dart b/lib/chat/step_folds.dart
 index 386b036..bb97a76 100644
 --- a/lib/chat/step_folds.dart
 +++ b/lib/chat/step_folds.dart
-@@ -79,6 +79,7 @@ class StepFolds {
+@@ -79,6 +79,8 @@ class StepFolds {
      int count,
      ChatItem Function(int index) itemAt, {
      required bool live,
 +    bool collapseSummaries = false,
++    bool botChat = false,
    }) {
      final items = [for (var i = 0; i < count; i++) itemAt(i)];
      final steps = List<StepFold?>.filled(count, null);
+@@ -137,8 +139,12 @@ class StepFolds {
+       start = end;
+     }
+-
++
++    Duration? botWorked;
+     for (var start = 0; start < count;) {
++      if (items[start] case UserMessageItem(:final worked) when botChat) {
++        botWorked = worked;
++      }
+       if (!isQuickStep(items[start])) {
+         start++;
+         continue;
+       }
+@@ -149,6 +155,11 @@ class StepFolds {
+         end++;
+       }
+-      if (actions >= 2) {
++      if (botChat && (!live || end < count && items[end] is AssistantTextItem)) {
++        // A bot can speak before and after its tools. Fold only the tools.
++        final fold = StepFold(StepFoldKind.work, start, end, worked: botWorked);
++        work.fillRange(start, end, fold);
++        botWorked = null;
++      } else if (actions >= 2) {
+         final fold = StepFold(StepFoldKind.steps, start, end);
+         steps.fillRange(start, end, fold);
+       }
+@@ -180,5 +191,5 @@ class StepFolds {
+       // Ending in thoughts, it ends at the row they show in.
+       if (last > prompt) turnEnds[thoughtOf[last] ?? last] = prompt;
+-      if (last <= prompt) continue;
++      if (botChat || last <= prompt) continue;
+       // The answer: the words after its last step, thoughts among them.
+       // Stopped with none, all of it folds but what was said of why (an
 @@ -216,7 +217,10 @@ class StepFolds {
            .sublist(start, answer)
            .where((item) => item is! ThinkingItem)
@@ -684,6 +766,20 @@ index 386b036..bb97a76 100644
      var liveEnd = count;
      if (count > 0 && items[count - 1] is LiveStatusItem) liveEnd--;
      return StepFolds._(
+diff --git a/lib/chat/widgets/image_thumbnails.dart b/lib/chat/widgets/image_thumbnails.dart
+--- a/lib/chat/widgets/image_thumbnails.dart
++++ b/lib/chat/widgets/image_thumbnails.dart
+@@ -401,5 +401,10 @@
+                               child: Image.memory(
+                                 image.bytes,
+                                 fit: BoxFit.contain,
++                                errorBuilder: (_, _, _) => const Icon(
++                                  Codicons.fileMedia,
++                                  size: 32,
++                                  color: Colors.white54,
++                                ),
+                               ),
+                             ),
 diff --git a/lib/chat/widgets/fold_line.dart b/lib/chat/widgets/fold_line.dart
 index 7d81432..4ddce4b 100644
 --- a/lib/chat/widgets/fold_line.dart
@@ -735,7 +831,7 @@ diff --git a/lib/chat/widgets/turn_footer.dart b/lib/chat/widgets/turn_footer.da
 diff --git a/lib/sidebar/sidebar.dart b/lib/sidebar/sidebar.dart
 --- a/lib/sidebar/sidebar.dart
 +++ b/lib/sidebar/sidebar.dart
-@@ -200,6 +200,37 @@ class SidebarLink {
+@@ -200,6 +200,40 @@ class SidebarLink {
  /// project, date or status, pinned ones on top and archived ones tucked
  /// away at the bottom.
  class Sidebar extends StatefulWidget {
@@ -746,6 +842,9 @@ diff --git a/lib/sidebar/sidebar.dart b/lib/sidebar/sidebar.dart
 +  static Widget navigation(IconData icon, String label, VoidCallback onTap,
 +          {bool selected = false}) =>
 +      _NavRow(icon: icon, label: label, onTap: onTap, selected: selected);
++
++  static Widget rowHover({required WidgetBuilder content, required Widget child}) =>
++      _RowHover(content: content, child: child);
 +
 +  static Widget groupHeader({
 +    required String label,
@@ -804,40 +903,165 @@ diff --git a/lib/sidebar/sidebar.dart b/lib/sidebar/sidebar.dart
                          color: AppColors.textFaint,
                          fontSize: 11,
 diff --git a/lib/sidebar/sidebar_attention.dart b/lib/sidebar/sidebar_attention.dart
+index 311d89d..6158102 100644
 --- a/lib/sidebar/sidebar_attention.dart
 +++ b/lib/sidebar/sidebar_attention.dart
-@@ -264,9 +264,20 @@ class SidebarAttentionButton extends StatefulWidget {
-     required this.onSelect,
+@@ -7,4 +7,5 @@ import '../chat/floating/floating_placement.dart';
+ import '../chat/floating/floating_registry.dart';
+ import '../chat/widgets/hover_builder.dart';
++import '../icons/icon_library.dart';
+ import '../icons/project_icon_view.dart';
+ import '../ide/ide_hover.dart';
+@@ -69,5 +70,13 @@ enum AttentionBucket {
+
+ /// Specific reason shown on the row's subtitle badge.
+-enum AttentionReason { approval, question, plan, unread, running, completed }
++enum AttentionReason {
++  needsInput,
++  approval,
++  question,
++  plan,
++  unread,
++  running,
++  completed,
++}
+
+ @immutable
+@@ -82,5 +91,5 @@ class AttentionEntry {
+   });
+
+-  final AgentThread thread;
++  final PaletteAgent thread;
+   final AttentionBucket bucket;
+   final AttentionReason reason;
+@@ -148,33 +157,45 @@ SidebarAttentionSnapshot collectSidebarAttention(
+   Workspace workspace, {
+   DateTime? now,
++}) => collectAgentAttention(
++  workspace.threads.where(
++    (thread) =>
++        !thread.archived &&
++        !workspace.isHidden(thread.project) &&
++        workspace.listsInSidebar(thread) &&
++        !thread.untouched,
++  ),
++  isPinned: (thread) => thread.pinned,
++  isPinnedProject: workspace.isPinnedProject,
++  now: now ?? DateTime.now(),
++);
++
++SidebarAttentionSnapshot collectAgentAttention<T extends PaletteAgent>(
++  Iterable<T> threads, {
++  required bool Function(T) isPinned,
++  required bool Function(Project) isPinnedProject,
++  required DateTime now,
+ }) {
+-  final clock = now ?? DateTime.now();
++  final clock = now;
+   final active = <AttentionEntry>[];
+   final passive = <AttentionEntry>[];
+
+-  for (final thread in workspace.threads) {
+-    if (thread.archived ||
+-        workspace.isHidden(thread.project) ||
+-        !workspace.listsInSidebar(thread) ||
+-        thread.untouched) {
+-      continue;
+-    }
+-
+-    final pinned = thread.pinned;
++  for (final thread in threads) {
++    final local = thread is AgentThread ? thread : null;
++    final pinned = isPinned(thread);
+     final boosts =
+         (pinned ? _boostPinnedThread : 0.0) +
+-        (workspace.isPinnedProject(thread.project)
+-            ? _boostPinnedProject
+-            : 0.0) +
+-        (thread.diff != null ? _boostPendingDiff : 0.0);
++        (isPinnedProject(thread.project) ? _boostPinnedProject : 0.0) +
++        (local?.diff != null ? _boostPendingDiff : 0.0);
+
+     switch (thread.shownStatus) {
+       case ThreadStatus.needsInput:
+-        final at = thread.needsInputSince ?? thread.updatedAt;
++        final at = local?.needsInputSince ?? thread.updatedAt;
+         active.add(
+           AttentionEntry(
+             thread: thread,
+             bucket: AttentionBucket.needsInput,
+-            reason: _needsInputReason(thread),
++            reason: local == null
++                ? AttentionReason.needsInput
++                : _needsInputReason(local),
+             at: at,
+             score: _baseNeedsInput + boosts + _recencyScore(at, clock),
+@@ -183,5 +204,5 @@ SidebarAttentionSnapshot collectSidebarAttention(
+         );
+       case ThreadStatus.unread:
+-        final at = thread.lastCompletedAt ?? thread.updatedAt;
++        final at = local?.lastCompletedAt ?? thread.updatedAt;
+         active.add(
+           AttentionEntry(
+@@ -195,5 +216,5 @@ SidebarAttentionSnapshot collectSidebarAttention(
+         );
+       case ThreadStatus.running:
+-        final at = thread.runningSince ?? thread.updatedAt;
++        final at = local?.runningSince ?? thread.updatedAt;
+         active.add(
+           AttentionEntry(
+@@ -207,5 +228,5 @@ SidebarAttentionSnapshot collectSidebarAttention(
+         );
+       case ThreadStatus.idle:
+-        final completedAt = thread.lastCompletedAt;
++        final completedAt = local?.lastCompletedAt;
+         final isLiveCompleted =
+             completedAt != null &&
+@@ -265,8 +286,26 @@ class SidebarAttentionButton extends StatefulWidget {
      this.surface,
      this.now,
 -  });
--
++  }) : badge = null,
++       collect = null,
++       markAllRead = null,
++       onRemoteSelect = null;
+
 -  final Workspace workspace;
 -  final ValueChanged<AgentThread> onSelect;
-+  }) : badge = null, popover = null;
-+
 +  const SidebarAttentionButton.remote({
 +    super.key,
 +    required this.badge,
-+    required this.popover,
++    required this.collect,
++    required this.markAllRead,
++    required this.onRemoteSelect,
 +  }) : workspace = null,
 +       onSelect = null,
 +       surface = null,
 +       now = null;
 +
 +  final ThreadStatus? badge;
-+  final Widget Function(VoidCallback close)? popover;
++  final SidebarAttentionSnapshot Function(DateTime)? collect;
++  final VoidCallback? markAllRead;
++  final ValueChanged<PaletteAgent>? onRemoteSelect;
 +  final Workspace? workspace;
 +  final ValueChanged<AgentThread>? onSelect;
 
    /// Background color behind the button, used to outline the badge dot.
-@@ -309,4 +320,4 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
-   void _select(AgentThread thread) {
+@@ -307,7 +346,11 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
+   }
+
+-  void _select(AgentThread thread) {
++  void _select(PaletteAgent thread) {
      _close();
 -    widget.onSelect(thread);
-+    widget.onSelect!(thread);
++    if (thread is AgentThread) {
++      widget.onSelect!(thread);
++    } else {
++      widget.onRemoteSelect!(thread);
++    }
    }
-@@ -316,5 +327,7 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
+
+@@ -316,6 +359,8 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
      final l10n = context.l10n;
      final clock = widget.now?.call() ?? DateTime.now();
 -    final snapshot = collectSidebarAttention(widget.workspace, now: clock);
@@ -847,16 +1071,231 @@ diff --git a/lib/sidebar/sidebar_attention.dart b/lib/sidebar/sidebar_attention.
 +        ? widget.badge
 +        : collectSidebarAttention(workspace, now: clock).badge;
      final dotBorder = widget.surface ?? AppColors.sidebarSurface;
-@@ -328,7 +341,7 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
-         tapRegionGroupId: _tapRegion,
+
+@@ -329,6 +374,8 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
          onTapOutside: _close,
--        builder: (context) => _AttentionPopover(
+         builder: (context) => _AttentionPopover(
 -          workspace: widget.workspace,
-+        builder: (context) => widget.popover?.call(_close) ?? _AttentionPopover(
-+          workspace: widget.workspace!,
++          workspace: workspace,
            now: widget.now,
++          collect: widget.collect,
++          markAllRead: widget.markAllRead,
            onSelect: _select,
          ),
+@@ -403,80 +450,83 @@ class _AttentionPopover extends StatelessWidget {
+     required this.workspace,
+     required this.onSelect,
++    required this.collect,
++    required this.markAllRead,
+     this.now,
+   });
+
+-  final Workspace workspace;
+-  final ValueChanged<AgentThread> onSelect;
++  final Workspace? workspace;
++  final ValueChanged<PaletteAgent> onSelect;
++  final SidebarAttentionSnapshot Function(DateTime)? collect;
++  final VoidCallback? markAllRead;
+   final DateTime Function()? now;
+
+   @override
+   Widget build(BuildContext context) {
+-    return ListenableBuilder(
+-      listenable: workspace,
+-      builder: (context, _) {
+-        final l10n = context.l10n;
+-        final colors = themeColors;
+-        final clock = now?.call() ?? DateTime.now();
+-        final snapshot = collectSidebarAttention(workspace, now: clock);
+-
+-        return Container(
+-          key: sidebarAttentionPopoverKey,
+-          width: 312,
+-          constraints: const BoxConstraints(maxHeight: 420),
+-          decoration: BoxDecoration(
+-            color: colors['menu.background'],
+-            borderRadius: BorderRadius.circular(8),
+-            border: Border.all(color: colors['menu.border']),
+-            boxShadow: [
+-              BoxShadow(
+-                color: colors['widget.shadow'],
+-                blurRadius: 24,
+-                offset: const Offset(0, 8),
+-              ),
+-            ],
++    final local = workspace;
++    if (local == null) return _buildPopover(context, null);
++    return ListenableBuilder(listenable: local, builder: _buildPopover);
++  }
++
++  Widget _buildPopover(BuildContext context, Widget? child) {
++    final l10n = context.l10n;
++    final colors = themeColors;
++    final clock = now?.call() ?? DateTime.now();
++    final snapshot =
++        collect?.call(clock) ?? collectSidebarAttention(workspace!, now: clock);
++
++    return Container(
++      key: sidebarAttentionPopoverKey,
++      width: 312,
++      constraints: const BoxConstraints(maxHeight: 420),
++      decoration: BoxDecoration(
++        color: colors['menu.background'],
++        borderRadius: BorderRadius.circular(8),
++        border: Border.all(color: colors['menu.border']),
++        boxShadow: [
++          BoxShadow(
++            color: colors['widget.shadow'],
++            blurRadius: 24,
++            offset: const Offset(0, 8),
+           ),
+-          child: snapshot.isEmpty
+-              ? Padding(
+-                  padding: const EdgeInsets.symmetric(
+-                    horizontal: 14,
+-                    vertical: 20,
+-                  ),
+-                  child: Text(
+-                    l10n.sidebarAttentionEmpty,
+-                    textAlign: TextAlign.center,
+-                    style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+-                  ),
+-                )
+-              : SingleChildScrollView(
+-                  padding: const EdgeInsets.all(4),
+-                  child: Column(
+-                    mainAxisSize: MainAxisSize.min,
+-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+-                    children: [
+-                      if (snapshot.hasUnread)
+-                        Padding(
+-                          padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
+-                          child: Row(
+-                            mainAxisAlignment: MainAxisAlignment.end,
+-                            children: [
+-                              _MarkAllReadButton(
+-                                label: l10n.sidebarAttentionMarkAllRead,
+-                                onTap: workspace.markAllUnreadSeen,
+-                              ),
+-                            ],
++        ],
++      ),
++      child: snapshot.isEmpty
++          ? Padding(
++              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
++              child: Text(
++                l10n.sidebarAttentionEmpty,
++                textAlign: TextAlign.center,
++                style: TextStyle(color: AppColors.textFaint, fontSize: 12),
++              ),
++            )
++          : SingleChildScrollView(
++              padding: const EdgeInsets.all(4),
++              child: Column(
++                mainAxisSize: MainAxisSize.min,
++                crossAxisAlignment: CrossAxisAlignment.stretch,
++                children: [
++                  if (snapshot.hasUnread)
++                    Padding(
++                      padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
++                      child: Row(
++                        mainAxisAlignment: MainAxisAlignment.end,
++                        children: [
++                          _MarkAllReadButton(
++                            label: l10n.sidebarAttentionMarkAllRead,
++                            onTap: markAllRead ?? workspace!.markAllUnreadSeen,
+                           ),
+-                        ),
+-                      for (final entry in snapshot.entries)
+-                        _AttentionRow(
+-                          workspace: workspace,
+-                          entry: entry,
+-                          now: clock,
+-                          onTap: () => onSelect(entry.thread),
+-                        ),
+-                    ],
+-                  ),
+-                ),
+-        );
+-      },
++                        ],
++                      ),
++                    ),
++                  for (final entry in snapshot.entries)
++                    _AttentionRow(
++                      workspace: workspace,
++                      entry: entry,
++                      now: clock,
++                      onTap: () => onSelect(entry.thread),
++                    ),
++                ],
++              ),
++            ),
+     );
+   }
+@@ -525,5 +575,5 @@ class _AttentionRow extends StatefulWidget {
+   });
+
+-  final Workspace workspace;
++  final Workspace? workspace;
+   final AttentionEntry entry;
+   final DateTime now;
+@@ -538,4 +588,5 @@ class _AttentionRowState extends State<_AttentionRow> {
+
+   String? _reasonLabel(AppLocalizations l10n) => switch (widget.entry.reason) {
++    AttentionReason.needsInput => l10n.sidebarNeedsInput,
+     AttentionReason.approval => l10n.sidebarAttentionApproval,
+     AttentionReason.question => l10n.sidebarAttentionQuestion,
+@@ -547,4 +598,5 @@ class _AttentionRowState extends State<_AttentionRow> {
+
+   Color _reasonColor() => switch (widget.entry.reason) {
++    AttentionReason.needsInput ||
+     AttentionReason.approval ||
+     AttentionReason.question ||
+@@ -580,8 +632,9 @@ class _AttentionRowState extends State<_AttentionRow> {
+     final outline = _hovered ? colors.get('menu.selectionBorder') : null;
+     final host = project.host;
+-    final hostLabel = host == null ? null : widget.workspace.hostLabel(host);
++    final workspace = widget.workspace;
++    final hostLabel = host == null ? null : workspace?.hostLabel(host);
+     final reason = _reasonLabel(l10n);
+     final reasonColor = _reasonColor();
+-    final diff = thread.diff;
++    final diff = thread is AgentThread ? thread.diff : null;
+     final leading = _leadingIndicator();
+     final emphasized = entry.isActive || entry.pinned;
+@@ -683,10 +736,9 @@ class _AttentionRowState extends State<_AttentionRow> {
+                       children: [
+                         ProjectIconView(
+-                          icon: widget.workspace.iconOf(project),
+-                          library: widget.workspace.icons,
++                          icon: workspace?.iconOf(project),
++                          library: workspace?.icons ?? IconLibrary.current,
+                           size: 13,
+                           color: AppColors.textFaint,
+-                          fallback:
+-                              widget.workspace.workspaceOf(project) != null
++                          fallback: workspace?.workspaceOf(project) != null
+                               ? Codicons.folderLibrary
+                               : Icons.folder_outlined,
+@@ -704,11 +756,13 @@ class _AttentionRowState extends State<_AttentionRow> {
+                           ),
+                         ),
+-                        if (host != null && hostLabel != null) ...[
++                        if (workspace != null &&
++                            host != null &&
++                            hostLabel != null) ...[
+                           const SizedBox(width: 8),
+                           ProjectIconView(
+-                            icon: widget.workspace.iconOf(
+-                              widget.workspace.hostIconProject(host),
++                            icon: workspace.iconOf(
++                              workspace.hostIconProject(host),
+                             ),
+-                            library: widget.workspace.icons,
++                            library: workspace.icons,
+                             size: 12,
+                             color: AppColors.textFaint,
 diff --git a/lib/theme/svg_icons.dart b/lib/theme/svg_icons.dart
 --- a/lib/theme/svg_icons.dart
 +++ b/lib/theme/svg_icons.dart
@@ -955,7 +1394,13 @@ diff --git a/lib/search/search_palette.dart b/lib/search/search_palette.dart
 index 7ee7090..c650d93 100644
 --- a/lib/search/search_palette.dart
 +++ b/lib/search/search_palette.dart
-@@ -46,6 +46,7 @@ class PaletteAction {
+@@ -8,4 +8,5 @@
+ import '../chat/widgets/hover_builder.dart';
+ import '../ide/ide_fuzzy.dart';
++import '../ide/ide_input.dart' show ideInputMenu;
+ import '../ide/ide_modal.dart';
+ import '../ide/ide_quick_input.dart' show IdeKeycap;
+@@ -46,6 +47,7 @@ class PaletteAction {
      required this.icon,
      required this.run,
      this.keybinding,
@@ -1054,6 +1499,12 @@ index 7ee7090..c650d93 100644
      ]..sort((a, b) => b.match.score.compareTo(a.match.score));
      return [
        for (final (:action, :match) in scored.take(limit))
+@@ -656,4 +663,5 @@
+     padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+     child: TextField(
++      contextMenuBuilder: ideInputMenu,
+       controller: _query,
+       focusNode: _input,
 diff --git a/lib/workspace/open_in_editor_button.dart b/lib/workspace/open_in_editor_button.dart
 --- a/lib/workspace/open_in_editor_button.dart
 +++ b/lib/workspace/open_in_editor_button.dart
@@ -1246,3 +1697,338 @@ index 91baea2..dd1ba7f 100644
                ],
              ),
            ],
+diff --git a/lib/workspace/window_controls.dart b/lib/workspace/window_controls.dart
+--- a/lib/workspace/window_controls.dart
++++ b/lib/workspace/window_controls.dart
+@@ -366,5 +366,5 @@
+   /// Whether a file can be handed to its default app (editor_launcher's
+   /// `openExternal`: `open` on macOS, [openExternal] on Windows).
+-  static bool get canOpenInDefaultApp => isDesktop;
+-
++  static bool get canOpenInDefaultApp => AppPlatform.isMacOS || AppPlatform.isLinux;
++
+   /// Hands [target] to the system to open in its default app (the browser,
+@@ -477,5 +477,5 @@
+   /// Whether [revealInFileManager] can show a file (Finder, or File
+   /// Explorer on Windows).
+-  static bool get canRevealInFileManager => isDesktop;
+-
++  static bool get canRevealInFileManager => false;
++
+   /// Opens a Finder (or File Explorer) window with [path] selected. Returns
+diff --git a/lib/ide/ide_notifications.dart b/lib/ide/ide_notifications.dart
+--- a/lib/ide/ide_notifications.dart
++++ b/lib/ide/ide_notifications.dart
+@@ -35,4 +35,5 @@
+ import 'ide_button.dart';
+ import 'ide_hover.dart';
++import 'ide_input.dart' show ideInputMenu;
+ import 'ide_menu.dart';
+ import 'ide_status_bar.dart';
+@@ -691,8 +692,9 @@
+         child: LayoutBuilder(
+           builder: (context, constraints) {
+-            final messageStyle = _messageStyle;
++            final messageStyle = DefaultTextStyle.of(context).style.merge(_messageStyle);
+             final painter = TextPainter(
+               text: TextSpan(text: notification.message, style: messageStyle),
++              textScaler: MediaQuery.textScalerOf(context),
+               maxLines: 1,
+               textDirection: TextDirection.ltr,
+             )..layout(maxWidth: math.max(0, constraints.maxWidth - 30 - 66));
+@@ -717,4 +719,5 @@
+                       child: SelectableText(
+                         notification.message,
++                        contextMenuBuilder: ideInputMenu,
+                         maxLines: expanded ? null : 1,
+                         style: messageStyle,
+diff --git a/lib/ide/ide_menu.dart b/lib/ide/ide_menu.dart
+--- a/lib/ide/ide_menu.dart
++++ b/lib/ide/ide_menu.dart
+@@ -244,5 +244,8 @@
+             showIdeMenu(
+               context,
+-              anchor: box.localToGlobal(Offset.zero) & box.size,
++              anchor: Rect.fromPoints(
++                box.localToGlobal(Offset.zero),
++                box.localToGlobal(box.size.bottomRight(Offset.zero)),
++              ),
+               entries: entries,
+             ),
+@@ -771,5 +774,7 @@
+       child: DefaultTextStyle(
+         style: TextStyle(
++          fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
++          fontFamilyFallback: Theme.of(context).textTheme.bodyMedium?.fontFamilyFallback,
+           fontSize: 13,
+           color: IdeMenuColors.foreground,
+           decoration: TextDecoration.none,
+diff --git a/lib/ide/ide_input.dart b/lib/ide/ide_input.dart
+--- a/lib/ide/ide_input.dart
++++ b/lib/ide/ide_input.dart
+@@ -17,10 +17,54 @@
+ import 'package:flutter/foundation.dart';
+ import 'package:flutter/material.dart';
++import 'package:flutter/services.dart' show Clipboard;
+-
++
+ import '../base/smooth_scroll.dart' show BaoScrollBehavior;
+ import '../chat/widgets/wheel_latch.dart';
++import '../l10n/l10n.dart';
+ import '../theme/workbench_theme.dart' show themeColors;
++import '../workspace/window_controls.dart';
+ import 'ide_hover.dart';
+-
++
++Widget ideInputMenu(BuildContext context, EditableTextState editor, {
++  void Function(VoidCallback pasteText)? paste,
++}) {
++  if (!WindowControls.hasNativeMenus) {
++    return AdaptiveTextSelectionToolbar.editableText(editableTextState: editor);
++  }
++  final position = editor.contextMenuAnchors.primaryAnchor;
++  WidgetsBinding.instance.addPostFrameCallback((_) async {
++    if (!context.mounted || !editor.mounted) return;
++    editor.hideToolbar();
++    final controller = editor.widget.controller;
++    final selection = controller.selection;
++    final at = editor.renderEditable.getPositionForPoint(position);
++    if (selection.isCollapsed || at.offset < selection.start || at.offset > selection.end) {
++      controller.selection = TextSelection.fromPosition(at);
++    }
++    final editable = !editor.widget.readOnly;
++    final canPaste = editable && (paste == null ? await Clipboard.hasStrings() : await WindowControls.canPaste());
++    if (!editor.mounted) return;
++    final l = editor.context.l10n;
++    final choice = await WindowControls.showContextMenu(position, [
++      if (editable) NativeMenuItem('cut', l.commonCut, key: 'x', enabled: editor.cutEnabled),
++      NativeMenuItem('copy', l.commonCopy, key: 'c', enabled: editor.copyEnabled),
++      if (editable) NativeMenuItem('paste', l.commonPaste, key: 'v', enabled: canPaste),
++      const NativeMenuItem.separator(),
++      NativeMenuItem('selectAll', l.commonSelectAll, key: 'a', enabled: controller.text.isNotEmpty),
++    ]);
++    if (!editor.mounted || choice == null) return;
++    editor.widget.focusNode.requestFocus();
++    const cause = SelectionChangedCause.toolbar;
++    void text() { if (editor.mounted) editor.pasteText(cause); }
++    switch (choice) {
++      case 'cut': editor.cutSelection(cause);
++      case 'copy': editor.copySelection(cause);
++      case 'paste': paste == null ? text() : paste(text);
++      case 'selectAll': editor.selectAll(cause);
++    }
++  });
++  return const SizedBox.shrink();
++}
++
+ /// The color theme's `input.*`, `inputOption.*` and `focusBorder`.
+ abstract final class IdeInputColors {
+@@ -204,4 +244,5 @@
+     final multiline = widget.maxLines > 1;
+     Widget field = TextField(
++      contextMenuBuilder: ideInputMenu,
+       controller: widget.controller,
+       focusNode: _focus,
+@@ -371,5 +416,11 @@
+ class _IdeInputToggleState extends State<IdeInputToggle> {
+   bool _hover = false;
+-
++
++  @override
++  void deactivate() {
++    _hover = false;
++    super.deactivate();
++  }
++
+   @override
+   Widget build(BuildContext context) {
+diff --git a/lib/sidebar/sidebar_menu.dart b/lib/sidebar/sidebar_menu.dart
+index 17c9af3..2da21f6 100644
+--- a/lib/sidebar/sidebar_menu.dart
++++ b/lib/sidebar/sidebar_menu.dart
+@@ -151,18 +151,24 @@ class SidebarMenuState extends State<SidebarMenu> {
+         ],
+       ),
+-      child: Column(
+-        mainAxisSize: MainAxisSize.min,
+-        crossAxisAlignment: CrossAxisAlignment.stretch,
+-        children: [
+-          for (final item in items)
+-            if (item.divider)
+-              Container(
+-                height: 1,
+-                margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+-                color: colors['menu.separatorBackground'],
+-              )
+-            else
+-              _MenuRow(item: item, onTap: () => _select(item)),
+-        ],
++      child: SingleChildScrollView(
++        primary: false,
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [
++            for (final item in items)
++              if (item.divider)
++                Container(
++                  height: 1,
++                  margin: const EdgeInsets.symmetric(
++                    vertical: 4,
++                    horizontal: 4,
++                  ),
++                  color: colors['menu.separatorBackground'],
++                )
++              else
++                _MenuRow(item: item, onTap: () => _select(item)),
++          ],
++        ),
+       ),
+     );
+@@ -183,4 +189,10 @@ class _MenuRowState extends State<_MenuRow> {
+   bool _hovered = false;
+
++  @override
++  void deactivate() {
++    _hovered = false;
++    super.deactivate();
++  }
++
+   @override
+   Widget build(BuildContext context) {
+diff --git a/lib/workspace/window_header/header_menu_bar.dart b/lib/workspace/window_header/header_menu_bar.dart
+index 51da549..61d84f9 100644
+--- a/lib/workspace/window_header/header_menu_bar.dart
++++ b/lib/workspace/window_header/header_menu_bar.dart
+@@ -72,8 +72,16 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
+   }
+
+-  KeyEventResult? _handleKey(KeyEvent event) =>
+-      event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape
+-      ? KeyEventResult.handled
+-      : null;
++  @override
++  void dispose() {
++    FloatingRegistry.closePopover(this);
++    super.dispose();
++  }
++
++  KeyEventResult? _handleKey(KeyEvent event) {
++    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape)
++      return null;
++    _close();
++    return KeyEventResult.handled;
++  }
+
+   @override
+@@ -234,8 +242,13 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
+         ],
+       ),
+-      child: Column(
+-        mainAxisSize: MainAxisSize.min,
+-        crossAxisAlignment: CrossAxisAlignment.stretch,
+-        children: children,
++      child: TextFieldTapRegion(
++        child: SingleChildScrollView(
++          primary: false,
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: children,
++          ),
++        ),
+       ),
+     );
+diff --git a/lib/ide/ide_find_widget.dart b/lib/ide/ide_find_widget.dart
+--- a/lib/ide/ide_find_widget.dart
++++ b/lib/ide/ide_find_widget.dart
+@@ -706,4 +706,5 @@
+         : IdeInputColors.border;
+     final field = TextField(
++      contextMenuBuilder: ideInputMenu,
+       controller: controller,
+       focusNode: focusNode,
+diff --git a/lib/ide/ide_quick_input.dart b/lib/ide/ide_quick_input.dart
+--- a/lib/ide/ide_quick_input.dart
++++ b/lib/ide/ide_quick_input.dart
+@@ -816,4 +816,5 @@
+     final validationBorder = _validation?.colors.$2;
+     return TextField(
++      contextMenuBuilder: ideInputMenu,
+       controller: _controller,
+       focusNode: _focusNode,
+diff --git a/lib/settings/pages/settings_widgets.dart b/lib/settings/pages/settings_widgets.dart
+--- a/lib/settings/pages/settings_widgets.dart
++++ b/lib/settings/pages/settings_widgets.dart
+@@ -6,4 +6,5 @@
+ import '../../chat/widgets/scroll_edge_fade.dart';
++import '../../ide/ide_input.dart' show ideInputMenu;
+ import '../../ide/ide_step_slider.dart';
+ import '../../ide/ide_switch.dart';
+ import '../../theme/app_theme.dart';
+@@ -656,4 +657,5 @@
+         width: widget.width,
+         child: TextField(
++          contextMenuBuilder: ideInputMenu,
+           controller: _controller,
+           focusNode: _focus,
+diff --git a/lib/ide/ide_dialog.dart b/lib/ide/ide_dialog.dart
+--- a/lib/ide/ide_dialog.dart
++++ b/lib/ide/ide_dialog.dart
+@@ -259,4 +259,5 @@
+                       child: SelectableText(
+                         message,
++                        contextMenuBuilder: ideInputMenu,
+                         style: TextStyle(
+                           fontSize: 13,
+@@ -283,4 +284,5 @@
+                         SelectableText(
+                           detail,
++                          contextMenuBuilder: ideInputMenu,
+                           style: TextStyle(
+                             fontSize: 12.5,
+diff --git a/windows/runner/clipboard_images.cpp b/windows/runner/clipboard_images.cpp
+--- a/windows/runner/clipboard_images.cpp
++++ b/windows/runner/clipboard_images.cpp
+@@ -342,5 +342,20 @@
+ // The image data on the clipboard (CF_DIBV5 or CF_DIB), as PNG.
+ std::vector<ClipboardImage> ImagesFromClipboardData() {
++  // Some screenshot tools expose only the registered PNG format.
++  static const UINT png_format = ::RegisterClipboardFormatW(L"PNG");
++  if (HANDLE handle = ::GetClipboardData(png_format)) {
++    const SIZE_T size = ::GlobalSize(handle);
++    if (size > 0 && size <= static_cast<SIZE_T>(kMaxImageBytes)) {
++      if (auto* data = static_cast<const uint8_t*>(::GlobalLock(handle))) {
++        std::vector<uint8_t> bytes(data, data + size);
++        ::GlobalUnlock(handle);
++        auto factory = ImagingFactory();
++        if (FrameFromBytes(factory.Get(), bytes)) {
++          return {ClipboardImage{std::move(bytes), "image/png", {}}};
++        }
++      }
++    }
++  }
+   for (const UINT format : {CF_DIBV5, CF_DIB}) {
+     const HANDLE handle = ::GetClipboardData(format);
+     if (handle == nullptr) {
+@@ -389,4 +404,5 @@
+ bool ClipboardHasContent() {
+   return HasText() || ::IsClipboardFormatAvailable(CF_HDROP) != FALSE ||
++         ::IsClipboardFormatAvailable(::RegisterClipboardFormatW(L"PNG")) != FALSE ||
+          ::IsClipboardFormatAvailable(CF_DIB) != FALSE ||
+          ::IsClipboardFormatAvailable(CF_DIBV5) != FALSE;
+@@ -399,8 +415,14 @@ std::vector<ClipboardImage> ClipboardImages() {
+   }
+   if (auto* drop = static_cast<HDROP>(::GetClipboardData(CF_HDROP))) {
++    size_t total = 0;
+     for (const std::wstring& name : DroppedNames(drop)) {
++      // Ignore UNC and device paths from a clipboard file list.
++      if (name.rfind(L"\\\\", 0) == 0 || name.rfind(L"//", 0) == 0) continue;
+       if (std::optional<ClipboardImage> image = ImageFromFile(name)) {
++        total += image->bytes.size();
++        const bool over = image->bytes.size() > 8 * 1024 * 1024 || total > 32 * 1024 * 1024;
+         images.push_back(std::move(*image));
++        if (over) break;
+       }
+     }
+   }

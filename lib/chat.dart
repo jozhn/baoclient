@@ -1,57 +1,204 @@
 part of 'main.dart';
 
-Widget _composerMenu(BuildContext context, EditableTextState editor) {
-  final position = editor.contextMenuAnchors.primaryAnchor;
-  WidgetsBinding.instance.addPostFrameCallback((_) async {
-    if (!context.mounted || !editor.mounted) return;
-    editor.hideToolbar();
-    final controller = editor.widget.controller;
-    final selection = controller.selection;
-    final at = editor.renderEditable.getPositionForPoint(position);
-    if (selection.isCollapsed ||
-        at.offset < selection.start ||
-        at.offset > selection.end) {
-      controller.selection = TextSelection.fromPosition(at);
+class _ComposerPaste extends Action<PasteTextIntent> {
+  _ComposerPaste(this.canEdit, this.addImages);
+
+  final bool Function() canEdit;
+  final ValueChanged<List<Json>> addImages;
+
+  @override
+  void invoke(PasteTextIntent intent) {
+    // Flutter exposes the default text paste action only during invoke.
+    final text = callingAction;
+    paste(() => text?.invoke(intent));
+  }
+
+  void paste(VoidCallback pasteText) => guard(() async {
+    if (!canEdit()) return;
+    final List<ImageAttachment> images;
+    try {
+      images = await WindowControls.readPasteboardImages();
+    } on PlatformException catch (error) {
+      if (!canEdit()) return;
+      throw ui(
+        error.code == 'image_too_large'
+            ? '单张图片不能超过 8 MB，每次粘贴总计不能超过 32 MB。'
+            : '无法读取剪贴板图片，请重新复制后再试。',
+      );
     }
-    editor.widget.focusNode.requestFocus();
-    final canPaste =
-        !editor.widget.readOnly &&
-        editor.clipboardStatus.value != ClipboardStatus.notPasteable;
-    final l10n = AppLocalizations.of(editor.context)!;
+    if (!canEdit()) return;
+    if (images.isEmpty) return pasteText();
+    if (images.any((image) => image.bytes.length > LinkLimits.image)) {
+      throw ui('粘贴的单张图片不能超过 8 MB');
+    }
+    addImages([
+      for (final image in images)
+        {
+          'name':
+              image.name ?? '${ui('图片')}.${image.mediaType.split('/').last}',
+          'type': image.mediaType,
+          'data': base64Encode(image.bytes),
+        },
+    ]);
+  });
+
+  Widget field(TextField child) =>
+      Actions(actions: {PasteTextIntent: this}, child: child);
+
+  Widget menu(BuildContext context, EditableTextState editor) =>
+      ideInputMenu(context, editor, paste: paste);
+}
+
+Widget _groupTextMenu(BuildContext context, SelectableRegionState region) {
+  final position = region.contextMenuAnchors.primaryAnchor;
+  final items = region.contextMenuButtonItems;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!context.mounted || !region.mounted) return;
+    region.hideToolbar();
     final modifier = Platform.isMacOS ? '⌘' : 'Ctrl+';
-    IdeMenuAction action(
-      String label,
-      String key,
-      bool enabled,
-      void Function(SelectionChangedCause) run,
-    ) => IdeMenuAction(
-      label,
-      keybinding: '$modifier$key',
-      enabled: enabled,
-      onSelected: () {
-        if (!editor.mounted) return;
-        editor.widget.focusNode.requestFocus();
-        run(SelectionChangedCause.toolbar);
-      },
-    );
-    await showIdeMenu(
-      editor.context,
+    showIdeMenu(
+      region.context,
       position: position,
       entries: [
-        action(l10n.commonCut, 'X', editor.cutEnabled, editor.cutSelection),
-        action(l10n.commonCopy, 'C', editor.copyEnabled, editor.copySelection),
-        action(l10n.commonPaste, 'V', canPaste, editor.pasteText),
-        const IdeMenuSeparator(),
-        action(
-          l10n.commonSelectAll,
-          'A',
-          controller.text.isNotEmpty,
-          editor.selectAll,
-        ),
+        for (final item in items)
+          IdeMenuAction(
+            AdaptiveTextSelectionToolbar.getButtonLabel(region.context, item),
+            keybinding: switch (item.type) {
+              ContextMenuButtonType.copy => '${modifier}C',
+              ContextMenuButtonType.selectAll => '${modifier}A',
+              _ => null,
+            },
+            onSelected: () {
+              if (region.mounted) item.onPressed?.call();
+            },
+          ),
       ],
     );
   });
   return const SizedBox.shrink();
+}
+
+// Draft and Link attachment maps are immutable. Reuse the decoded bytes as
+// the chat rebuilds, without holding on to a discarded draft.
+final _decodedAttachments = Expando<ImageAttachment>();
+
+ImageAttachment? _decodeAttachment(Json image) {
+  if (_decodedAttachments[image] case final cached?) return cached;
+  if (image case {'type': final String type, 'data': final String data}) {
+    if (!type.startsWith('image/') ||
+        data.isEmpty ||
+        data.length > ((LinkLimits.image + 2) ~/ 3) * 4) {
+      return null;
+    }
+    try {
+      final bytes = base64Decode(data);
+      if (bytes.length > LinkLimits.image) return null;
+      return _decodedAttachments[image] = ImageAttachment(
+        bytes: bytes,
+        mediaType: type,
+        name: image['name'] is String ? image['name'] : null,
+        number: image['n'] is int ? image['n'] : null,
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+  return null;
+}
+
+// Keep both the strip and gallery menus in memory. The package default
+// also offers to materialize and open files on the local desktop.
+class _AttachmentMenu implements ChatItemMenu {
+  const _AttachmentMenu(this.image, {this.preview});
+  final ImageAttachment image;
+  final VoidCallback? preview;
+
+  @override
+  Future<void> show(BuildContext context, Offset position) {
+    final l10n = AppLocalizations.of(context)!;
+    return showIdeMenu(
+      context,
+      position: position,
+      entries: [
+        if (preview case final open?)
+          IdeMenuAction(l10n.fileLinkPreview, onSelected: open),
+        IdeMenuAction(
+          l10n.imageCopy,
+          onSelected: () => WindowControls.writePasteboardImage(image),
+        ),
+      ],
+    );
+  }
+}
+
+Widget _imageAttachments(
+  BuildContext context,
+  List<Json> added,
+  ValueChanged<Json>? remove, {
+  List? originals,
+}) {
+  final sources = [...?originals, ...added];
+  final images = [for (final source in sources) _decodeAttachment(map(source))];
+  final gallery = images.nonNulls.toList();
+  Widget tile(int index, ImageAttachment image) {
+    void preview() {
+      if (!context.mounted) return;
+      showImageGallery(
+        context,
+        count: gallery.length,
+        index: gallery.indexOf(image),
+        load: (i) => SynchronousFuture(gallery[i]),
+        menu: (i) => _AttachmentMenu(gallery[i]),
+      );
+    }
+
+    return IdeHover(
+      message: image.name ?? ui('图片'),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: preview,
+          onSecondaryTapUp: (event) => _AttachmentMenu(
+            image,
+            preview: preview,
+          ).show(context, event.globalPosition),
+          // Override the widgets' single-image preview and desktop menu.
+          child: IgnorePointer(
+            child: originals == null
+                ? ComposerImageChip(
+                    number: index + 1,
+                    image: image,
+                    textStyle: small,
+                  )
+                : ImageThumbnails(images: [image]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  final kept = originals?.length ?? 0;
+  return SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+    child: Row(
+      spacing: 6,
+      children: [
+        for (final (i, image) in images.indexed) ...[
+          if (image != null)
+            tile(i, image)
+          else
+            Icon(Icons.broken_image_outlined, color: AppColors.textFaint),
+          if (i >= kept && remove != null)
+            KeyedSubtree(
+              key: ValueKey('remove-image-${i - kept}'),
+              child: tool(Codicons.close, ui('移除'), () => remove(sources[i])),
+            ),
+        ],
+      ],
+    ),
+  );
 }
 
 class Chat extends StatefulWidget {
@@ -82,7 +229,14 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   late final draft = c.drafts.putIfAbsent(id, ChatDraft.new);
   late final input = TextEditingController(text: draft.text);
   late final feed = RemoteFeed(c);
-  final focus = FocusNode();
+  late final focus = _composerFocus(input);
+  late final paste = _ComposerPaste(
+    () => mounted && !sending && c.selection == id,
+    (added) => setState(() {
+      images.addAll(added);
+      retryId = null;
+    }),
+  );
 
   List<String> picked = const [];
   void pick(List<String> replies) {
@@ -118,6 +272,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
         if (choices.isEmpty && value.text.trim().isNotEmpty) {
           return const SizedBox.shrink();
         }
+        if (c.bot != null) return botSuggestions(values);
         return LayoutBuilder(
           builder: (context, box) {
             // Align the first pill, including the suggestion bar's own inset,
@@ -540,7 +695,8 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                   child: c.group == null && n > 0
                       ? ChatHistoryView(
                           key: widget.historyKey,
-                          collapseSummaries: true,
+                          collapseSummaries: c.bot == null,
+                          botMessage: c.bot == null ? null : botMessage,
                           inferDuration: true,
                           feed: feed,
                           onOpenAgent: openAgent,
@@ -558,9 +714,9 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                             '${input.text}> ${text.replaceAll('\n', '\n> ')}\n',
                           ),
                           after: (i) {
-                            final item = map(c.items[i]);
-                            if (item['t'] == 'plan' &&
-                                item['status'] == 'awaiting') {
+                            if (feed.itemAt(i) case PlanItem(
+                              status: PlanStatus.awaiting,
+                            )) {
                               return IdeButton(
                                 secondary: false,
                                 onPressed: () =>
@@ -638,6 +794,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                                 Padding(
                                   padding: const EdgeInsets.only(bottom: 16),
                                   child: SelectionArea(
+                                    contextMenuBuilder: _groupTextMenu,
                                     child: AssistantText(m.text),
                                   ),
                                 ),
@@ -730,22 +887,15 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                   ),
                 ),
               if (images.isNotEmpty)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final image in images)
-                        IdeButton(
-                          label: image['name'],
-                          icon: Codicons.close,
-                          secondary: true,
-                          onPressed: () => setState(() {
-                            images.remove(image);
-                            saveText(input.text);
-                          }),
-                        ),
-                    ],
-                  ),
+                _imageAttachments(
+                  context,
+                  images,
+                  sending
+                      ? null
+                      : (image) => setState(() {
+                          images.remove(image);
+                          saveText(input.text);
+                        }),
                 ),
               if (u != null && u.tasks.isNotEmpty)
                 _BackgroundTasks(
@@ -788,15 +938,17 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                               children: [
                                 Text(
                                   '+${u.changes.fold<int>(0, (n, f) => n + (f['added'] as int? ?? 0))}',
-                                  style: const TextStyle(
-                                    color: Color(0xff739552),
+                                  style: TextStyle(
+                                    color:
+                                        themeColors['chat.linesAddedForeground'],
                                   ),
                                 ),
                                 gap,
                                 Text(
                                   '−${u.changes.fold<int>(0, (n, f) => n + (f['removed'] as int? ?? 0))}',
-                                  style: const TextStyle(
-                                    color: Color(0xffcf6555),
+                                  style: TextStyle(
+                                    color:
+                                        themeColors['chat.linesRemovedForeground'],
                                   ),
                                 ),
                                 gap,
@@ -864,27 +1016,33 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                             }
                             return KeyEventResult.ignored;
                           },
-                          child: TextField(
-                            contextMenuBuilder: _composerMenu,
-                            readOnly: sending,
-                            autofocus: true,
-                            focusNode: focus,
-                            controller: input,
-                            onChanged: saveText,
-                            minLines: 2,
-                            scrollPadding: EdgeInsets.zero,
-                            maxLines: 7,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              height: 1.5,
-                              color: AppColors.textPrimary,
-                            ),
-                            decoration: InputDecoration(
-                              hintText: ui('规划、搜索、构建任何内容，@ 引用文件'),
-                              hintStyle: TextStyle(color: AppColors.textFaint),
-                              isCollapsed: true,
-                              contentPadding: const EdgeInsets.only(bottom: 8),
-                              border: InputBorder.none,
+                          child: paste.field(
+                            TextField(
+                              contextMenuBuilder: paste.menu,
+                              readOnly: sending,
+                              autofocus: true,
+                              focusNode: focus,
+                              controller: input,
+                              onChanged: saveText,
+                              minLines: 2,
+                              scrollPadding: EdgeInsets.zero,
+                              maxLines: 7,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.5,
+                                color: AppColors.textPrimary,
+                              ),
+                              decoration: InputDecoration(
+                                hintText: ui('规划、搜索、构建任何内容，@ 引用文件'),
+                                hintStyle: TextStyle(
+                                  color: AppColors.textFaint,
+                                ),
+                                isCollapsed: true,
+                                contentPadding: const EdgeInsets.only(
+                                  bottom: 8,
+                                ),
+                                border: InputBorder.none,
+                              ),
                             ),
                           ),
                         ),
@@ -1053,18 +1211,44 @@ class RemoteFeed extends ChangeNotifier implements PagedChatFeed {
   RemoteFeed(this.c);
   final Controller c;
   List<Object?> wire = const [];
+  ChatItem _decode(Object? raw) {
+    final item =
+        ChatCodec.decode(raw) ?? NoticeItem(NoticeKind.info, ui('未识别的消息'));
+    if (c.bot == null) return item;
+    if (item is AssistantTextItem) return _BotReply.parse(item);
+    if (item is UserMessageItem &&
+        item.text.contains('<${ChatCodec.botEventTag}>') &&
+        ChatCodec.botEvent(item) == null) {
+      return UserMessageItem(
+        text: ChatCodec.withoutBotEvents(item.text),
+        queued: item.queued,
+        images: item.images,
+        worked: item.worked,
+        usage: item.usage,
+        stopped: item.stopped,
+        sentAt: item.sentAt,
+        finishedAt: item.finishedAt,
+        fromAgent: item.fromAgent,
+        fromSession: item.fromSession,
+      );
+    }
+    return item;
+  }
+
+  List<ChatItem> _source = const [];
   List<ChatItem> decoded = const [];
   bool live = false;
   void sync() {
     if (identical(wire, c.items) && live == (c.update?.live ?? false)) return;
     final next = c.items;
-    decoded = [
+    _source = [
       for (final (i, raw) in next.indexed)
         if (i < wire.length && identical(wire[i], raw))
-          decoded[i]
+          _source[i]
         else
-          ChatCodec.decode(raw) ?? NoticeItem(NoticeKind.info, ui('未识别的消息')),
+          _decode(raw),
     ];
+    decoded = c.bot == null ? _source : _privateBotItems(_source);
     wire = next;
     live = c.update?.live ?? false;
     _completeLastTurn();
@@ -1114,15 +1298,16 @@ Widget diffLines(List lines) => SelectableText.rich(
           text: '${line[1] ?? ''} ${['+', '−', ' '][line[0]]} ${line[2]}\n',
           style: TextStyle(
             color: line[0] == 0
-                ? Colors.green
+                ? themeColors['chat.linesAddedForeground']
                 : line[0] == 1
-                ? Colors.red
+                ? themeColors['chat.linesRemovedForeground']
                 : null,
           ),
         ),
     ],
   ),
   style: mono,
+  contextMenuBuilder: ideInputMenu,
 );
 
 Future<void> answer(BuildContext ctx, Controller c, Json q) async {
@@ -1189,14 +1374,29 @@ Future<void> answer(BuildContext ctx, Controller c, Json q) async {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (approval) ...[
-                  SelectableText("${q['tool']}  ${q['reason'] ?? ''}"),
+                  SelectableText(
+                    "${q['tool']}  ${q['reason'] ?? ''}",
+                    contextMenuBuilder: ideInputMenu,
+                  ),
                   gap,
+                  if (preview['description'] case final String description
+                      when description.trim().isNotEmpty) ...[
+                    SelectableText(
+                      description,
+                      contextMenuBuilder: ideInputMenu,
+                    ),
+                    const SizedBox(height: 6),
+                  ],
                   if (preview['lines'] != null) ...[
-                    SelectableText(preview['path']),
+                    SelectableText(
+                      preview['path'],
+                      contextMenuBuilder: ideInputMenu,
+                    ),
                     diffLines(preview['lines']),
                   ] else
                     SelectableText(
                       preview['command'] ?? preview['text'] ?? '',
+                      contextMenuBuilder: ideInputMenu,
                       style: mono,
                     ),
                   gap,
@@ -1206,7 +1406,15 @@ Future<void> answer(BuildContext ctx, Controller c, Json q) async {
                   ),
                 ] else
                   for (final (i, v) in questions.indexed) ...[
-                    Text(v['prompt'], style: titleStyle),
+                    if (v['header'] case final String header
+                        when header.trim().isNotEmpty && header != v['prompt'])
+                      Text(header, style: small),
+                    Text(
+                      v['prompt'],
+                      style: SettingsText.label.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                     for (final o in v['options'])
                       checkRow(
                         title: Text(o['label']),

@@ -68,6 +68,9 @@ class _SettingsViewState extends State<SettingsView> {
   LinkStore get prefs => c.store;
   final _search = TextEditingController();
   bool _collapsed = false;
+  bool _drawerOpen = false;
+
+  void toggleDrawer() => setState(() => _drawerOpen = !_drawerOpen);
   late _Section _section =
       _Section.values.asNameMap()[widget.initialSection] ??
       (prefs.hosts.isEmpty ? _Section.pair : _Section.hosts);
@@ -88,6 +91,7 @@ class _SettingsViewState extends State<SettingsView> {
 
   void choose(_Section item) {
     setState(() {
+      _drawerOpen = false;
       _section = item;
       _search.clear();
     });
@@ -99,24 +103,45 @@ class _SettingsViewState extends State<SettingsView> {
     final current = waiting ? _Section.pair : _section;
     return LayoutBuilder(
       builder: (context, box) {
-        final slim = box.maxWidth < 680;
-        final collapsed = _collapsed || box.maxWidth < 450;
-        return Row(
+        final narrow = box.maxWidth < 720;
+        if (!narrow) _drawerOpen = false;
+        final body = Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(
-              width: collapsed ? 44 : (slim ? 176 : 240),
-              child: ColoredBox(
-                color: AppColors.sidebarSurface,
-                child: navigation(current, collapsed, waiting),
+            if (!narrow) ...[
+              SizedBox(
+                width: _collapsed ? 44 : 240,
+                child: ColoredBox(
+                  color: AppColors.sidebarSurface,
+                  child: navigation(current, _collapsed, waiting),
+                ),
               ),
-            ),
-            const VerticalDivider(),
+              const VerticalDivider(),
+            ],
             Expanded(
               child: Material(
                 color: AppColors.code,
                 child: Column(
                   children: [
+                    if (narrow)
+                      Row(
+                        children: [
+                          const SizedBox(width: 8),
+                          KeyedSubtree(
+                            key: const ValueKey('settings-open-navigation'),
+                            child: tool(
+                              Codicons.layoutSidebarLeftOff,
+                              tr('展开设置', 'Expand settings'),
+                              toggleDrawer,
+                            ),
+                          ),
+                          if (c.online)
+                            IdeBackButton(
+                              label: tr('返回', 'Back'),
+                              onTap: widget.onBack,
+                            ),
+                        ],
+                      ),
                     if (c.error case final error?)
                       ControlRow(
                         leading: Icon(
@@ -151,11 +176,55 @@ class _SettingsViewState extends State<SettingsView> {
             ),
           ],
         );
+        return CallbackShortcuts(
+          bindings: {
+            if (_drawerOpen || c.online)
+              const SingleActivator(LogicalKeyboardKey.escape): _drawerOpen
+                  ? toggleDrawer
+                  : widget.onBack,
+          },
+          child: Focus(
+            autofocus: true,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ExcludeFocus(excluding: _drawerOpen, child: body),
+                if (_drawerOpen) ...[
+                  ModalBarrier(color: Colors.black26, onDismiss: toggleDrawer),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Material(
+                      color: AppColors.sidebarSurface,
+                      elevation: 8,
+                      child: SizedBox(
+                        width: (box.maxWidth - 20).clamp(0.0, 240.0),
+                        child: FocusScope(
+                          autofocus: true,
+                          child: navigation(
+                            current,
+                            false,
+                            waiting,
+                            drawer: true,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
       },
     );
   }
 
-  Widget navigation(_Section current, bool collapsed, bool waiting) {
+  Widget navigation(
+    _Section current,
+    bool collapsed,
+    bool waiting, {
+    bool drawer = false,
+  }) {
     final matches = _Section.values.where(
       (item) => collapsed || item.matches(_search.text.trim().toLowerCase()),
     );
@@ -189,7 +258,9 @@ class _SettingsViewState extends State<SettingsView> {
                 collapsed
                     ? tr('展开设置', 'Expand settings')
                     : tr('收起设置', 'Collapse settings'),
-                () => setState(() => _collapsed = !collapsed),
+                drawer
+                    ? toggleDrawer
+                    : () => setState(() => _collapsed = !collapsed),
               ),
             ],
           ),
@@ -199,15 +270,31 @@ class _SettingsViewState extends State<SettingsView> {
         if (!collapsed)
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 6, 8, 10),
-            child: IdeInputBox(
-              controller: _search,
-              placeholder: tr('搜索设置', 'Search settings'),
-              radius: 6,
-              fontSize: 12.5,
-              onChanged: (_) => setState(() {}),
-              onSubmitted: (_) {
-                if (matches.isNotEmpty && !waiting) choose(matches.first);
-              },
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                IdeInputBox(
+                  controller: _search,
+                  placeholder: tr('搜索设置', 'Search settings'),
+                  padding: const EdgeInsets.fromLTRB(30, 5, 6, 5),
+                  radius: 6,
+                  fontSize: 12.5,
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) {
+                    if (matches.isNotEmpty && !waiting) choose(matches.first);
+                  },
+                ),
+                IgnorePointer(
+                  child: SizedBox(
+                    width: 30,
+                    child: Icon(
+                      Icons.search_rounded,
+                      size: 15,
+                      color: SettingsColors.iconTertiary,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         Expanded(
@@ -227,45 +314,55 @@ class _SettingsViewState extends State<SettingsView> {
                   padding: EdgeInsets.only(
                     top: item == _Section.appearance ? 14 : 1,
                   ),
-                  child: IdeListRow(
-                    key: ValueKey('settings-${item.name}'),
-                    height: 30,
-                    tooltip: collapsed ? title(item) : null,
-                    onTap: waiting ? null : () => choose(item),
-                    builder: (_, hovered) => DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(6),
-                        color: item == current || hovered
-                            ? SettingsColors.hover
-                            : null,
-                      ),
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: collapsed ? 0 : 10,
+                  child: Semantics(
+                    button: true,
+                    selected: item == current,
+                    child: IdeListRow(
+                      key: ValueKey('settings-${item.name}'),
+                      selected: item == current,
+                      paintSelection: false,
+                      height: 30,
+                      tooltip: collapsed ? title(item) : null,
+                      onTap: waiting ? null : () => choose(item),
+                      builder: (_, hovered) => DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          color: item == current || hovered
+                              ? SettingsColors.hover
+                              : null,
                         ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              item.icon,
-                              size: 15,
-                              color: item == current
-                                  ? SettingsColors.textPrimary
-                                  : SettingsColors.iconTertiary,
-                            ),
-                            if (!collapsed) ...[
-                              const SizedBox(width: 9),
-                              Expanded(
-                                child: Text(
-                                  title(item),
-                                  overflow: TextOverflow.ellipsis,
-                                  style: SettingsText.label.copyWith(
-                                    fontSize: 12.5,
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: collapsed ? 0 : 10,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                item.icon,
+                                size: 15,
+                                color: item == current
+                                    ? SettingsColors.textPrimary
+                                    : SettingsColors.iconTertiary,
+                              ),
+                              if (!collapsed) ...[
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    title(item),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: item == current
+                                          ? SettingsColors.textPrimary
+                                          : SettingsColors.textSecondary,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.normal,
+                                    ),
                                   ),
                                 ),
-                              ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -345,7 +442,11 @@ class _SettingsViewState extends State<SettingsView> {
         if (active && c.route.rtt != null) '${c.route.rtt!.inMilliseconds} ms',
       ].where((s) => s.isNotEmpty).join('  ·  '),
       below: [
-        SelectableText(fingerprint, style: SettingsText.path),
+        SelectableText(
+          fingerprint,
+          style: SettingsText.path,
+          contextMenuBuilder: ideInputMenu,
+        ),
         if (!device.direct && device.relays.isNotEmpty)
           Text(
             device.relays
@@ -410,7 +511,11 @@ class _SettingsViewState extends State<SettingsView> {
               'Compare with the entry in Settings → Mobile on the other computer.',
             ),
             below: [
-              SelectableText(prefs.key.fingerprint, style: SettingsText.path),
+              SelectableText(
+                prefs.key.fingerprint,
+                style: SettingsText.path,
+                contextMenuBuilder: ideInputMenu,
+              ),
             ],
             trailing: tool(
               Codicons.copy,
@@ -477,8 +582,17 @@ class _SettingsViewState extends State<SettingsView> {
   );
 
   Widget language() {
+    final system = basicLocaleListResolution(
+      View.of(context).platformDispatcher.locales,
+      AppLocalizations.supportedLocales,
+    );
     final options = {
-      'system': tr('跟随系统', 'System'),
+      'system': AppLocalizations.of(context)!
+          .languageSettingsFollowSystemCurrent(switch (system.languageCode) {
+            'zh' => '简体中文',
+            'vi' => 'Tiếng Việt',
+            _ => 'English',
+          }),
       'zh': '简体中文',
       'en': 'English',
     };

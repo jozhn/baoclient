@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:bao_link/bao_link_io.dart';
 import 'package:baocode/notifications/attention_settings.dart';
 import 'package:baocode/theme/workbench_theme.dart' show ColorThemeStorage;
+import 'package:baocode/theme/code_font.dart' show CodeFont;
 import 'package:baocode/settings/user_settings.dart' show UserSettings;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -79,7 +80,7 @@ class LinkStore implements ColorThemeStorage {
   final preferences = ValueNotifier<int>(0);
   String language = 'zh';
   double fontScale = 1;
-  double codeSize = 13;
+  double codeSize = CodeFont.defaultSize;
   bool autoConnect = true;
   UpdateMode updateMode = UpdateMode.defaultMode;
   DateTime? lastChecked;
@@ -246,8 +247,12 @@ class Controller extends ChangeNotifier {
   );
   final Bind bind;
   LinkNode? _node;
+  List<String> _boundRelays = const [];
+  StreamSubscription<LinkNodeInfo>? _nodeChanges;
+  int _failedDials = 0;
+  bool _changedDuringDial = false;
   LinkPeer? _peer;
-  Timer? _retry;
+  Timer? _retry, _stable, _resumeCooldown, _recoveryCooldown;
   int? get retryIn => _retry == null ? null : _retrySeconds;
   int _retrySeconds = 0;
   String phase = '';
@@ -375,20 +380,38 @@ class Controller extends ChangeNotifier {
     prepended = 0;
   }
 
-  void disconnect({bool clear = true}) {
+  void _closeNode() {
+    _nodeChanges?.cancel();
+    _nodeChanges = null;
+    _node?.close();
+    _node = null;
+    _failedDials = 0;
+  }
+
+  void disconnect() {
+    _resetConnection(clear: true);
+    notifyListeners();
+  }
+
+  void _resetConnection({required bool clear, bool keepNode = false}) {
     recentText.clear();
     _epoch++;
     _retry?.cancel();
     _retry = null;
+    _stable?.cancel();
     _peer?.close();
     _peer = null;
-    _node?.close();
-    _node = null;
+    if (!keepNode) _closeNode();
     route = LinkPath.none;
     busy = online = approval = false;
+    _changedDuringDial = false;
     code = null;
     phase = '';
     error = null;
+    if (!keepNode) {
+      _resumeCooldown?.cancel();
+      _recoveryCooldown?.cancel();
+    }
     if (clear) {
       state = null;
       target = null;
@@ -396,7 +419,6 @@ class Controller extends ChangeNotifier {
       resetSelection();
       _delay = 2;
     }
-    notifyListeners();
   }
 
   Future<void> pair(String uri) async {
@@ -432,7 +454,9 @@ class Controller extends ChangeNotifier {
         : saved;
     if (info == null) return;
     if (busy && device == id && offer == null && advert == null) return;
-    disconnect(clear: !retry || device != id);
+    final savedHost = offer == null && advert == null;
+    final recovering = savedHost && retry && device == id;
+    _resetConnection(clear: !recovering, keepNode: recovering);
     final epoch = _epoch;
     device = id;
     target = info;
@@ -445,19 +469,27 @@ class Controller extends ChangeNotifier {
           : filterActiveRelays(
               info.relays.isEmpty ? defaultLinkRelays : info.relays,
             );
-      final binding = bind(store.key, relays);
-      final node = await binding.timeout(
-        const Duration(seconds: 15),
-        onTimeout: () {
-          binding.then((lateNode) => lateNode.close()).ignore();
-          throw TimeoutException('bind');
-        },
-      );
-      if (epoch != _epoch) {
-        await node.close();
-        return;
+      // Keep iroh's network watcher and relay backoff through short outages.
+      // Rebind periodically in case the endpoint itself has stopped working.
+      if (_failedDials >= 4 || !listEquals(_boundRelays, relays)) _closeNode();
+      var node = _node;
+      if (node == null) {
+        final binding = bind(store.key, relays);
+        node = await binding.timeout(
+          const Duration(seconds: 15),
+          onTimeout: () {
+            binding.then((lateNode) => lateNode.close()).ignore();
+            throw TimeoutException('bind');
+          },
+        );
+        if (epoch != _epoch) {
+          await node.close();
+          return;
+        }
+        _node = node;
+        _boundRelays = relays;
+        _watchNetwork(node);
       }
-      _node = node;
       phase = relays.isEmpty ? ui('正在尝试直连') : ui('正在尝试直连和中继');
       notifyListeners();
       final conn = await node.connect(
@@ -473,7 +505,8 @@ class Controller extends ChangeNotifier {
       }
       if (conn.remote != id) {
         conn.close();
-        throw ui('电脑身份验证失败');
+        _failed(ui('电脑身份验证失败'), retry: false);
+        return;
       }
       phase = ui('正在验证电脑身份');
       notifyListeners();
@@ -498,7 +531,7 @@ class Controller extends ChangeNotifier {
       }, onError: (_) {});
       p.done.then((_) {
         if (epoch == _epoch) {
-          _failed(const LinkClosedException(), retry: online || retry);
+          _failed(const LinkClosedException(), retry: online || savedHost);
         }
       });
       p.events.listen((event) {
@@ -527,7 +560,10 @@ class Controller extends ChangeNotifier {
       if (epoch != _epoch) return;
       target = DeviceInfo.fromJson(map(hello['device']));
       if (hello['pairing'] == true) {
-        if (offer == null && advert == null) throw ui('需要重新配对');
+        if (savedHost) {
+          _failed(ui('需要重新配对'), retry: false);
+          return;
+        }
         code = safetyCode(keyOfDeviceId(id)!, store.key.publicKey).join('   ');
         approval = hello['approval'] == true;
         busy = false;
@@ -536,7 +572,7 @@ class Controller extends ChangeNotifier {
         await _ready(epoch);
       }
     } catch (e) {
-      if (epoch == _epoch) _failed(e, retry: offer == null && advert == null);
+      if (epoch == _epoch) _failed(e, retry: savedHost);
     }
   }
 
@@ -578,7 +614,12 @@ class Controller extends ChangeNotifier {
     _resetHistory();
     busy = false;
     online = true;
-    _delay = 2;
+    _failedDials = 0;
+    // A flapping connection must not start over at two seconds every time.
+    _stable = Timer(const Duration(seconds: 30), () {
+      _delay = 2;
+      _recoveryCooldown?.cancel();
+    });
     final token = _selection;
     notifyListeners();
     if (epoch != _epoch || token != _selection) return;
@@ -590,6 +631,10 @@ class Controller extends ChangeNotifier {
       }
     } catch (e) {
       if (epoch == _epoch && token == _selection) {
+        if (e is LinkClosedException || e is TimeoutException) {
+          _failed(e, retry: true);
+          return;
+        }
         resetSelection();
         _restoreError = describe(e);
         notifyListeners();
@@ -619,26 +664,81 @@ class Controller extends ChangeNotifier {
   void _failed(Object e, {required bool retry}) {
     final revoked = e is LinkRemoteException && e.code == 'unpaired';
     final step = online || code != null ? '' : phase;
-    disconnect(clear: false);
+    final recover = !revoked && retry && store.hosts.containsKey(device);
+    final changed = !online && _changedDuringDial;
+    if (!online && _node != null) _failedDials++;
+    _resetConnection(clear: false, keepNode: recover);
     error = step.isEmpty || revoked ? describe(e) : '$step时失败，${describe(e)}';
     if (revoked) {
       resetSelection();
       state = null;
     }
-    if (!revoked && retry && store.hosts.containsKey(device)) {
+    if (recover) {
       _retrySeconds = _delay;
-      _retry = Timer(
-        Duration(seconds: _delay),
-        () => connect(device!, retry: true),
-      );
+      if (changed) _expediteRetry();
+      var previousTick = 0;
+      _retry = Timer.periodic(const Duration(seconds: 1), (timer) {
+        // A sleeping desktop may skip several ticks.
+        _retrySeconds -= timer.tick - previousTick;
+        previousTick = timer.tick;
+        if (_retrySeconds <= 0) {
+          retryNow();
+        } else {
+          notifyListeners();
+        }
+      });
       _delay = (_delay * 2).clamp(2, 30);
     }
     notifyListeners();
   }
 
+  void retryNow() {
+    if (_retry != null) unawaited(connect(device!, retry: true));
+  }
+
   void resume() {
-    _node?.networkChanged();
-    if (_retry != null) connect(device!, retry: true);
+    if (_node == null || _resumeCooldown?.isActive == true) return;
+    _resumeCooldown = Timer(const Duration(seconds: 15), () {});
+    _node!.networkChanged();
+  }
+
+  void discovered(LinkAdvert advert) {
+    final previous = nearby[advert.id]?.addrs.toSet() ?? const <String>{};
+    nearby[advert.id] = advert;
+    if (advert.id == device && advert.addrs.any((a) => !previous.contains(a))) {
+      _networkRecovered();
+    }
+  }
+
+  void _watchNetwork(LinkNode node) {
+    // The first event describes the node we just bound, not a recovery.
+    LinkNodeInfo? previous;
+    _nodeChanges = node.changes.listen((info) {
+      if (node != _node) return;
+      final before = previous;
+      previous = info;
+      if (before == null) return;
+      if ((!before.online && info.online) ||
+          info.addrs.any((a) => !before.addrs.contains(a))) {
+        _networkRecovered();
+      }
+    }, onError: (_) {});
+  }
+
+  // Recovery signals share one retry, even if several interfaces come up
+  // together. A changing address never interrupts a working connection.
+  void _networkRecovered() {
+    if (busy && _node != null) _changedDuringDial = true;
+    if (_retry != null && _expediteRetry()) notifyListeners();
+  }
+
+  bool _expediteRetry() {
+    if (_retrySeconds <= 1 || _recoveryCooldown?.isActive == true) {
+      return false;
+    }
+    _recoveryCooldown = Timer(const Duration(seconds: 15), () {});
+    _retrySeconds = 1;
+    return true;
   }
 
   Future<void> forget(String id) async {
@@ -803,6 +903,7 @@ class Controller extends ChangeNotifier {
         'group': ?group,
         'session': ?session,
         'bot': ?bot,
+        if (bot != null) 'suggest': true,
         if (now) 'now': true,
         if (images.isNotEmpty) 'images': images,
         if (mentions.isNotEmpty) 'mentions': mentions,

@@ -15,7 +15,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:baocode/sidebar/sidebar_menu.dart';
+import 'package:baocode/ide/ide_menu.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/ide/ide_hover.dart';
@@ -204,13 +204,16 @@ class _ScreenViewState extends State<ScreenView> {
                   onBack: () => Navigator.pop(context),
                   actions: [
                     if ((status?.displays.length ?? 0) > 1)
-                      SidebarMenu(
-                        items: () => [
+                      IdeMenuButton(
+                        icon: Codicons.deviceDesktop,
+                        tooltip: ui('显示器'),
+                        entries: () => [
                           for (final d in status!.displays)
-                            SidebarMenuItem(
+                            IdeMenuAction(
                               d.name,
                               checked: display == d.id,
                               onSelected: () {
+                                if (!mounted) return;
                                 release();
                                 setState(() => control = false);
                                 transmit(
@@ -224,11 +227,6 @@ class _ScreenViewState extends State<ScreenView> {
                               },
                             ),
                         ],
-                        builder: (_, p) => IdeActionButton(
-                          icon: Codicons.deviceDesktop,
-                          tooltip: ui('显示器'),
-                          onPressed: p.open,
-                        ),
                       ),
                     IdeActionButton(
                       tooltip: ui('复制对方剪贴板到本机'),
@@ -296,7 +294,9 @@ class _ScreenViewState extends State<ScreenView> {
                                       if (!v) release();
                                     },
                                     onKeyEvent: (_, e) {
-                                      if (!enabled) {
+                                      if (!enabled ||
+                                          ModalRoute.of(context)?.isCurrent ==
+                                              false) {
                                         return KeyEventResult.ignored;
                                       }
                                       final key = HidKeys.fromPhysicalKey(
@@ -440,7 +440,8 @@ class _ScreenTitleBarState extends State<ScreenTitleBar> {
 
   @override
   Widget build(BuildContext context) {
-    final ratio = MediaQuery.devicePixelRatioOf(context);
+    // localToGlobal already includes UI zoom. Only the view's DPI remains.
+    final ratio = View.of(context).devicePixelRatio;
     return ColoredBox(
       color: AppColors.background,
       child: SizedBox(
@@ -470,8 +471,13 @@ class _ScreenTitleBarState extends State<ScreenTitleBar> {
                       }
                       unawaited(
                         _report(
-                          box.localToGlobal(Offset.zero) * ratio &
-                              (box.size * ratio),
+                          Rect.fromPoints(
+                            box.localToGlobal(Offset.zero) * ratio,
+                            box.localToGlobal(
+                                  box.size.bottomRight(Offset.zero),
+                                ) *
+                                ratio,
+                          ),
                         ),
                       );
                     });
