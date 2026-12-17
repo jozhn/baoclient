@@ -2,7 +2,7 @@ name: baoclient
 description: Desktop companion for BaoCode Link
 publish_to: none
 # Keep this version and build number until the user explicitly requests a bump.
-version: 0.1.3+4
+version: 0.1.4+5
 environment:
   sdk: ^3.13.4
 dependencies:
