@@ -46,6 +46,9 @@ import 'package:baocode/kernel/kernel_types.dart'
 import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/panels/queue_panel.dart';
+import 'package:baocode/ide/ide_command_center.dart';
+import 'package:baocode/workspace/open_in_editor_button.dart';
+import 'package:baocode/workspace/back_to_chat_button.dart';
 import 'package:baocode/workspace/window_header/header_menu.dart';
 import 'package:baocode/workspace/window_header/header_menu_bar.dart';
 import 'package:baocode/ide/ide_modal.dart';
@@ -137,6 +140,7 @@ import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 part 'chat.dart';
 part 'background_tasks.dart';
 part 'sidebar.dart';
+part 'workspace_header.dart';
 part 'choices.dart';
 part 'inline_edit.dart';
 part 'remote_panel.dart';
@@ -439,6 +443,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     attention = ClientNotifications(c, ChannelAttentionHost.instance, select);
     c.addListener(changed);
+    navigation.sync(c);
     c.updates.addListener(updateChanged);
     c.store.preferences.addListener(preferencesChanged);
     preferencesChanged();
@@ -451,7 +456,13 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   late final ClientNotifications attention;
   void changed() {
     if (!mounted) return;
+    navigation.sync(c);
     if (!c.online) pendingSearch = null;
+    if (fastIde &&
+        (dockKey != c.selection ||
+            c.state?.projects.any((p) => p.id == c.project) != true)) {
+      fastIde = false;
+    }
     revealMatch();
     if (!c.online || contextKey != c.selection || c.update?.context == null) {
       contextKey = null;
@@ -472,6 +483,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
           !devices &&
           !skills &&
+          !fastIde &&
           !searching &&
           ModalRoute.isCurrentOf(context) == true,
     );
@@ -538,6 +550,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   @override
   void dispose() {
     c.removeListener(changed);
+    navigation.dispose();
     attention.dispose();
     c.updates.removeListener(updateChanged);
     WidgetsBinding.instance.removeObserver(this);
@@ -604,10 +617,12 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   void setSearching(bool value) => setState(() => searching = value);
   void showSkills() {
     scaffold.currentState?.closeDrawer();
+    if (fastIde) closeDock();
     setState(() => skills = !skills);
   }
 
   void toggleRail() {
+    if (fastIde) return closeDock();
     if (narrow) {
       scaffold.currentState?.openDrawer();
       return;
@@ -704,49 +719,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     };
   }
 
-  Widget deviceButton() => menu(
-    {'manage': ui('设备管理'), if (c.online) 'screen': ui('远程屏幕')},
-    (key) async {
-      switch (key) {
-        case 'manage':
-          manageDevices();
-        case 'screen':
-          screen();
-      }
-    },
-    trigger: Container(
-      height: 22,
-      constraints: const BoxConstraints(maxWidth: 143),
-      padding: const EdgeInsets.symmetric(horizontal: 7),
-      decoration: BoxDecoration(
-        color: themeColors['button.background'],
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: IconTheme(
-        data: IconThemeData(color: themeColors['button.foreground'], size: 14),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Codicons.deviceDesktop),
-            const SizedBox(width: 5),
-            Flexible(
-              child: Text(
-                c.target?.name ?? ui('设备管理'),
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: themeColors['button.foreground'],
-                  fontSize: 12,
-                  fontFamily: 'Segoe UI',
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            const Icon(Codicons.chevronDown, size: 12),
-          ],
-        ),
-      ),
-    ),
-  );
+  final navigation = _ChatNavigation();
+  bool fastIde = false;
   double dockWidth = 600;
   void manageDevices() {
     scaffold.currentState?.closeDrawer();
@@ -875,6 +849,17 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     }
   }
 
+  void openFastIde() {
+    if (c.project == null) return;
+    setState(() {
+      skills = false;
+      fastIde = true;
+      dockKey = c.selection;
+      panelName = '文件';
+      previewPath = null;
+    });
+  }
+
   void side(String name, {String? path}) {
     if (skills) setState(() => skills = false);
     if (name == '更改与任务') {
@@ -882,7 +867,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       return;
     }
     if (c.project == null) return;
-    if (!wide) {
+    if (!wide && !fastIde) {
       showIdeModal<void>(
         context,
         builder: (x) => SizedBox(
@@ -907,20 +892,19 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   }
 
   void closeDock() => setState(() {
+    fastIde = false;
     panelName = null;
     dockKey = null;
   });
-  Widget dragArea() => Expanded(
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onDoubleTap: Platform.isWindows
-          ? () => WindowControls.windowCommand('maximize')
-          : null,
-      onPanStart: Platform.isWindows
-          ? (_) => WindowControls.windowCommand('move')
-          : null,
-      child: const SizedBox(height: AppMetrics.headerHeight),
-    ),
+  Widget dragArea() => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onDoubleTap: Platform.isWindows
+        ? () => WindowControls.windowCommand('maximize')
+        : null,
+    onPanStart: Platform.isWindows
+        ? (_) => WindowControls.windowCommand('move')
+        : null,
+    child: const SizedBox(height: AppMetrics.headerHeight),
   );
   Widget pinButton() =>
       PinWindowButton(pinned: pinned, onChanged: (_) => guard(togglePin));
@@ -975,7 +959,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                 height: AppMetrics.headerHeight,
                 child: Row(
                   children: [
-                    dragArea(),
+                    Expanded(child: dragArea()),
                     if (Platform.isWindows) ...[pinButton(), caption(context)],
                   ],
                 ),
@@ -998,7 +982,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       }
       final expanded = !narrow && !hidden;
       final width = expanded ? sidebarWidth : 0.0;
-      final panelVisible = panelName != null && dockKey == c.selection && wide;
+      final panelVisible =
+          !fastIde && panelName != null && dockKey == c.selection && wide;
       final project = c.state?.projects
           .where((p) => p.id == c.project)
           .firstOrNull;
@@ -1013,32 +998,18 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           width: sidebarWidth,
           child: Column(
             children: [
-              SizedBox(
-                height: AppMetrics.headerHeight,
-                child: Row(
-                  children: [
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: HeaderMenuBar(
-                          items: commands,
-                          compact: sidebarWidth < 232,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 3),
-                    tool(
+              if (narrow)
+                SizedBox(
+                  height: AppMetrics.headerHeight,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: tool(
                       Codicons.layoutSidebarLeft,
                       ui('收起侧栏'),
-                      () => narrow
-                          ? scaffold.currentState?.closeDrawer()
-                          : setState(() => hidden = true),
+                      () => scaffold.currentState?.closeDrawer(),
                     ),
-                    const SizedBox(width: 8),
-                  ],
+                  ),
                 ),
-              ),
               Expanded(child: projects()),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 10),
@@ -1127,6 +1098,46 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         bindings: {
           SingleActivator(LogicalKeyboardKey.keyP, control: !mac, meta: mac):
               searchChats,
+          SingleActivator(
+            LogicalKeyboardKey.keyP,
+            control: !mac,
+            meta: mac,
+            shift: true,
+          ): searchChats,
+          if (project != null)
+            SingleActivator(
+              LogicalKeyboardKey.keyI,
+              control: true,
+              alt: !mac,
+              meta: mac,
+            ): fastIde
+                ? closeDock
+                : openFastIde,
+          if (Platform.isWindows) ...{
+            const SingleActivator(
+              LogicalKeyboardKey.arrowLeft,
+              alt: true,
+            ): () =>
+                navigate(true),
+            const SingleActivator(
+              LogicalKeyboardKey.arrowRight,
+              alt: true,
+            ): () =>
+                navigate(false),
+          } else ...{
+            SingleActivator(
+              LogicalKeyboardKey.minus,
+              control: true,
+              alt: !mac,
+            ): () =>
+                navigate(true),
+            const SingleActivator(
+              LogicalKeyboardKey.minus,
+              control: true,
+              shift: true,
+            ): () =>
+                navigate(false),
+          },
           SingleActivator(LogicalKeyboardKey.keyN, control: !mac, meta: mac):
               newChat,
           SingleActivator(LogicalKeyboardKey.comma, control: !mac, meta: mac):
@@ -1138,8 +1149,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           autofocus: true,
           child: Scaffold(
             key: scaffold,
-            drawer: narrow ? Drawer(width: sidebarWidth, child: rail) : null,
-            body: Row(
+            appBar: workspaceHeader(bounds.maxWidth, expanded, project),
+            drawer: narrow && !fastIde
+                ? Drawer(width: sidebarWidth, child: rail)
+                : null,
+            body: workspaceBody(
               children: [
                 if (expanded) ...[
                   rail,
@@ -1149,36 +1163,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                 Expanded(
                   child: Column(
                     children: [
-                      SizedBox(
-                        height: AppMetrics.headerHeight,
-                        child: Row(
-                          children: [
-                            if (!expanded && bounds.maxWidth > 560)
-                              HeaderMenuBar(items: commands, compact: true),
-                            if (!expanded)
-                              tool(
-                                Codicons.layoutSidebarLeftOff,
-                                ui('展开侧栏'),
-                                () => narrow
-                                    ? scaffold.currentState?.openDrawer()
-                                    : setState(() => hidden = false),
-                              ),
-                            dragArea(),
-                            if (Platform.isWindows) pinButton(),
-                            const SizedBox(width: 7),
-                            if (bounds.maxWidth >= 500)
-                              deviceButton()
-                            else
-                              tool(
-                                Codicons.deviceDesktop,
-                                ui('设备管理'),
-                                manageDevices,
-                              ),
-                            const SizedBox(width: 6),
-                            if (Platform.isWindows) caption(context),
-                          ],
-                        ),
-                      ),
                       if (skills)
                         Expanded(child: SkillsPage(c, onClose: showSkills))
                       else ...[
@@ -1664,7 +1648,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(8, AppMetrics.contentInset, 8, 6),
-          child: _NewChatButton(onTap: newChat),
+          child: Sidebar.newChatButton(newChat),
         ),
         Sidebar.navigation(
           Codicons.folderOpened,
@@ -1672,12 +1656,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           () => select(() async {
             c.leave();
           }),
-        ),
-        Sidebar.navigation(
-          Codicons.search,
-          ui('搜索'),
-          searchChats,
-          selected: searching,
         ),
         Sidebar.navigation(
           Codicons.plug,

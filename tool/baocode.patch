@@ -735,11 +735,14 @@ diff --git a/lib/chat/widgets/turn_footer.dart b/lib/chat/widgets/turn_footer.da
 diff --git a/lib/sidebar/sidebar.dart b/lib/sidebar/sidebar.dart
 --- a/lib/sidebar/sidebar.dart
 +++ b/lib/sidebar/sidebar.dart
-@@ -200,6 +200,34 @@ class SidebarLink {
+@@ -200,6 +200,37 @@ class SidebarLink {
  /// project, date or status, pinned ones on top and archived ones tucked
  /// away at the bottom.
  class Sidebar extends StatefulWidget {
 +  /// Shared with the controller, which has no local Workspace.
++  static Widget newChatButton(VoidCallback onTap) =>
++      _NewAgentButton(onTap: onTap);
++
 +  static Widget navigation(IconData icon, String label, VoidCallback onTap,
 +          {bool selected = false}) =>
 +      _NavRow(icon: icon, label: label, onTap: onTap, selected: selected);
@@ -1051,6 +1054,85 @@ index 7ee7090..c650d93 100644
      ]..sort((a, b) => b.match.score.compareTo(a.match.score));
      return [
        for (final (:action, :match) in scored.take(limit))
+diff --git a/lib/workspace/open_in_editor_button.dart b/lib/workspace/open_in_editor_button.dart
+--- a/lib/workspace/open_in_editor_button.dart
++++ b/lib/workspace/open_in_editor_button.dart
+@@ -29,8 +29,16 @@ class OpenInEditorButton extends StatefulWidget {
+     required this.workspace,
+     required this.project,
+     this.agent,
+     this.onOpenIde,
+-  });
++  }) : remoteItems = null;
+-
+-  final Workspace workspace;
++
++  const OpenInEditorButton.remote({
++    super.key,
++    required this.project,
++    required this.onOpenIde,
++    required this.remoteItems,
++  }) : workspace = null, agent = null;
++
++  final List<SidebarMenuItem> Function()? remoteItems;
++  final Workspace? workspace;
+   final Project project;
+@@ -61,16 +69,17 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
+     // opens them.
+     if (editor == Editor.fastIde || widget.project.host != null) {
+       if (widget.onOpenIde case final open?) return open();
++      final workspace = widget.workspace!;
+       // The project in the IDE, with the agent's chat there.
+       final thread =
+           widget.agent ??
+-          (widget.workspace.current?.project == widget.project
+-              ? widget.workspace.current
++          (workspace.current?.project == widget.project
++              ? workspace.current
+               : null);
+       if (thread != null) {
+-        widget.workspace.openInIde(thread);
++        workspace.openInIde(thread);
+       } else {
+-        widget.workspace
++        workspace
+           ..openIdeFolder(widget.project.path)
+           ..layout = WorkspaceLayout.ide;
+       }
+@@ -82,6 +91,7 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
+   @override
+   Widget build(BuildContext context) {
+-    final editor = widget.workspace.preferredEditor;
++    final workspace = widget.workspace;
++    final editor = workspace?.preferredEditor ?? Editor.fastIde;
+     final open = context.l10n.workspaceOpenIn(
+       editor.localizedPlatformLabel(context.l10n),
+     );
+@@ -101,14 +111,17 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
+       width: 200,
+       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
+       items: () => [
+-        for (final option in Editor.availableEditors)
+-          SidebarMenuItem(
+-            option.localizedPlatformLabel(context.l10n),
+-            icon: option.icon,
+-            checked: option == widget.workspace.preferredEditor,
+-            onSelected: () => widget.workspace.preferredEditor = option,
+-          ),
++        if (workspace == null)
++          ...widget.remoteItems!()
++        else
++          for (final option in Editor.availableEditors)
++            SidebarMenuItem(
++              option.localizedPlatformLabel(context.l10n),
++              icon: option.icon,
++              checked: option == workspace.preferredEditor,
++              onSelected: () => workspace.preferredEditor = option,
++            ),
+         SidebarMenuItem(
+           context.l10n.workspaceCopyPath,
+           icon: Codicons.copy,
+           onSelected: () =>
 diff --git a/lib/workspace/workspace.dart b/lib/workspace/workspace.dart
 index d34c138..1eacf2c 100644
 --- a/lib/workspace/workspace.dart

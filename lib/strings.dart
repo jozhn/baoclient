@@ -120,6 +120,7 @@ const _english = <String, String>{
   '显示更改': 'Show changes',
   '文件过大或为二进制文件，请下载后查看。': 'Large or binary file. Download to view.',
   '会话已断开': 'Session disconnected',
+  '对方电脑上找不到此对话，请从侧栏重新选择。': 'This conversation was not found on the host. Select a chat from the sidebar.',
   '撤销更改': 'Undo changes',
   '撤销此对话中的全部文件更改？': 'Undo all file changes in this chat?',
   '撤销': 'Undo',

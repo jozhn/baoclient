@@ -155,6 +155,8 @@ extension _Palette on _WorkbenchState {
         select(() => c.open(agent.id, agent.project.path));
       } else if (skills) {
         showSkills();
+      } else if (fastIde) {
+        closeDock();
       }
       if (query != null) revealMatch();
     }
@@ -169,6 +171,7 @@ extension _Palette on _WorkbenchState {
         builder: (ctx) => DefaultAssetBundle(
           bundle: _PanelAssets.instance,
           child: SearchPalette(
+            filter: fastIde ? SearchFilter.files : SearchFilter.all,
             agents: agents,
             conversations: _LoadedMessages(c),
             files: index,

@@ -1,56 +1,5 @@
 part of 'main.dart';
 
-// BaoCode 2.0.13 uses a flat button. The pinned sidebar has a raised one.
-class _NewChatButton extends StatelessWidget {
-  const _NewChatButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final label = AppLocalizations.of(context)!.sidebarNewAgent;
-    final foreground = AppColors.text;
-    final card = AppColors.code;
-    final hover = Color.alphaBlend(AppColors.bubbleHover, card);
-    return IdeHover(
-      message: ChatKeys.titleWithKey(
-        label,
-        ChatCommandIds.newChat,
-        ChatKeys.chatLayout,
-      ),
-      excludeFromSemantics: true,
-      child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
-              color: hovered ? hover : card,
-              borderRadius: BorderRadius.circular(Islands.controlRadius),
-              border: Border.all(color: Islands.border),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.add_rounded, size: 16, color: foreground),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    label,
-                    style: TextStyle(color: foreground, fontSize: 12.5),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 ThreadStatus _sidebarStatus(Controller c, SessionSummary s) =>
     switch (s.status) {
       LinkSessionStatus.running => ThreadStatus.running,

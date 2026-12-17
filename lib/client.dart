@@ -24,6 +24,9 @@ String describe(Object error) => switch (error) {
     'busy' => ui('对方正在处理其他请求，请稍后重试'),
     'notPairing' => ui('请先在对方电脑上显示配对二维码'),
     'rejected' => ui('对方拒绝了配对'),
+    LinkErrors.notFound when message.startsWith('No agent ') => ui(
+      '对方电脑上找不到此对话，请从侧栏重新选择。',
+    ),
     'unknown' => ui('请升级对方电脑上的 BaoCode'),
     _ => message,
   },
@@ -249,7 +252,14 @@ class Controller extends ChangeNotifier {
   int _retrySeconds = 0;
   String phase = '';
   int _epoch = 0, _delay = 2;
-  String? device, error, code;
+  String? device, code;
+  String? _error, _restoreError;
+  String? get error => _error ?? _restoreError;
+  set error(String? value) {
+    _error = value;
+    _restoreError = null;
+  }
+
   bool approval = false, busy = false, online = false;
   DeviceInfo? target;
   LinkState? state;
@@ -350,9 +360,14 @@ class Controller extends ChangeNotifier {
       : ui('未连接');
 
   void resetSelection() {
-    _selection++;
-    creating = null;
     session = project = bot = group = null;
+    _resetHistory();
+  }
+
+  void _resetHistory() {
+    _selection++;
+    _restoreError = null;
+    creating = null;
     update = null;
     items = [];
     messages.clear();
@@ -552,24 +567,53 @@ class Controller extends ChangeNotifier {
     store.save();
     final snapshot = await _peer!.call(LinkMethods.state);
     if (epoch != _epoch) return;
-    state = LinkState.fromJson(map(snapshot));
+    final next = LinkState.fromJson(map(snapshot));
+    final previousKey = selection;
+    session = _restoredSession(next);
+    if (selection != previousKey && !drafts.containsKey(selection)) {
+      final draft = drafts.remove(previousKey);
+      if (draft != null) drafts[selection] = draft;
+    }
+    state = next;
+    _resetHistory();
     busy = false;
     online = true;
     _delay = 2;
+    final token = _selection;
     notifyListeners();
+    if (epoch != _epoch || token != _selection) return;
     try {
       if (session != null) {
-        await open(session!, project, botId: bot);
+        await act(LinkMethods.open, {'window': 50});
       } else if (group != null) {
-        await openGroup(group!);
+        await history();
       }
     } catch (e) {
-      if (epoch == _epoch) {
+      if (epoch == _epoch && token == _selection) {
         resetSelection();
-        error = describe(e);
+        _restoreError = describe(e);
         notifyListeners();
       }
     }
+  }
+
+  String? _restoredSession(LinkState next) {
+    final current = session;
+    if (bot != null) {
+      final assistant = next.bots.where((b) => b.id == bot).firstOrNull;
+      return assistant == null ? current : assistant.session;
+    }
+    if (current == null) return null;
+    // Link IDs can change across host runs. Match by the session's permanent
+    // identity, but always subscribe with the ID advertised by this run.
+    final sessions = next.sessions.where((s) => s.project == project);
+    if (sessions.any((s) => s.id == current)) return current;
+    final stable = summary?.alias ?? current;
+    final match = sessions
+        .where((s) => (s.alias ?? s.id) == stable)
+        .singleOrNull;
+    // The sidebar snapshot can omit older conversations. Still try their ID.
+    return match?.id ?? current;
   }
 
   void _failed(Object e, {required bool retry}) {

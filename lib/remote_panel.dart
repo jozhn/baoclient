@@ -58,12 +58,19 @@ class RemoteRail extends StatelessWidget {
   }
 }
 
-// The desktop's MaterialFileIcons expects assets relative to its own bundle.
+// BaoCode widgets request icons relative to the desktop app's bundle.
 class _PanelAssets extends CachingAssetBundle {
   static final instance = _PanelAssets();
+  static const _iconPaths = [
+    'assets/icons/',
+    'assets/material_icons/',
+    'assets/model_icons/',
+    'assets/provider_logos/',
+  ];
+
   @override
   Future<ByteData> load(String key) => rootBundle.load(
-    key.startsWith('assets/material_icons/') ? 'packages/baocode/$key' : key,
+    _iconPaths.any(key.startsWith) ? 'packages/baocode/$key' : key,
   );
 }
 

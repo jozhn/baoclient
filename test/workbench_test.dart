@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:baocode/chat/widgets/content_image.dart' show StepThumbnails;
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 
 import 'package:baocode/chat/widgets/context_meter.dart';
@@ -35,8 +37,11 @@ import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:baocode/theme/app_theme.dart' show AppColors;
-import 'package:baocode/workspace/islands.dart' show Islands;
+import 'package:baocode/ide/ide_command_center.dart';
+import 'package:baocode/workspace/open_in_editor_button.dart';
+import 'package:baocode/workspace/back_to_chat_button.dart';
+import 'package:baocode/theme/thickness_border.dart';
+import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
 
 class TestController extends Controller {
@@ -184,6 +189,195 @@ void main() {
     });
     expect(stats!.limits.map((w) => w.utilization), [.12, .58]);
   });
+  testWidgets('title bar navigates visited chats and keeps the remote draft', (
+    tester,
+  ) async {
+    final c = TestController(
+      LinkStore(File('unused'), LinkIdentity.generate()),
+    );
+    await tester.runAsync(WorkbenchThemeService.instance.initialize);
+    await tester.pumpWidget(BaoApp(c, discover: false));
+    c.device = c.store.key.id;
+    c.online = true;
+    c.target = const DeviceInfo(
+      name: 'Test',
+      kind: 'windows',
+      system: 'Windows',
+    );
+    void sessions(List<String> ids) {
+      c.state = LinkState.fromJson({
+        'projects': [
+          {'id': 'p', 'name': 'Project', 'path': '/project'},
+        ],
+        'sessions': [
+          for (final id in ids)
+            {'id': id, 'project': 'p', 'title': id, 'updated': 100},
+        ],
+      });
+      c.notifyListeners();
+    }
+
+    sessions(['one', 'two', 'three']);
+    await c.open('one', 'p');
+    await tester.pumpAndSettle();
+    final center = find.byType(IdeCommandCenter);
+    final back = find.descendant(
+      of: center,
+      matching: find.byIcon(Codicons.arrowLeft),
+    );
+    final forward = find.descendant(
+      of: center,
+      matching: find.byIcon(Codicons.arrowRight),
+    );
+    final state = tester.widget<IdeCommandCenter>(center).navigation;
+    expect(state.value, (back: false, forward: false));
+    await tester.enterText(find.byType(TextField).last, 'unsent');
+    await tester.tap(find.byKey(const ValueKey('session-two')));
+    await tester.pumpAndSettle();
+    expect(state.value, (back: true, forward: false));
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(c.session, 'one');
+    expect(find.text('unsent'), findsOneWidget);
+    expect(state.value, (back: false, forward: true));
+    await tester.tap(forward);
+    await tester.pumpAndSettle();
+    expect(c.session, 'two');
+    await tester.tapAt(
+      const Offset(450, 180),
+      buttons: kBackMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(c.session, 'one');
+    await tester.tapAt(
+      const Offset(450, 180),
+      buttons: kForwardMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(c.session, 'two');
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(c.session, 'one');
+    await tester.tap(find.text('Fast Ide'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('README.md')));
+    await tester.pumpAndSettle();
+    expect(c.readPath, 'README.md');
+    await tester.tap(
+      find.descendant(of: center, matching: find.text('Project')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SearchPalette>(find.byType(SearchPalette)).filter,
+      SearchFilter.files,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackToChatButton));
+    await tester.pumpAndSettle();
+    expect(find.text('unsent'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(480, 490));
+    await tester.pumpAndSettle();
+    expect(center, findsOneWidget);
+    await tester.tap(find.descendant(of: center, matching: find.text('搜索')));
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPalette), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.binding.setSurfaceSize(null);
+    await tester.pumpAndSettle();
+    await c.open('three', 'p');
+    await tester.pumpAndSettle();
+    expect(state.value, (back: true, forward: false));
+    sessions(['two', 'three']);
+    await tester.pumpAndSettle();
+    expect(state.value, (back: false, forward: false));
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  });
+
+  testWidgets(
+    'remote tool badges load and screenshots open without unfolding',
+    (tester) async {
+      final c = TestController(
+        LinkStore(File('unused'), LinkIdentity.generate()),
+      );
+      await tester.runAsync(WorkbenchThemeService.instance.initialize);
+      await tester.pumpWidget(BaoApp(c, discover: false));
+      c.device = c.store.key.id;
+      c.online = true;
+      c.state = LinkState.fromJson({
+        'projects': [
+          {'id': 'p', 'name': 'Project'},
+        ],
+        'sessions': [
+          {'id': 's', 'project': 'p', 'title': 'Browser', 'updated': 100},
+        ],
+      });
+      await c.open('s', 'p');
+      final png = File('assets/app_icon.png').readAsBytesSync();
+      c.items = [
+        {'t': 'user', 'text': 'Check the page', 'worked': 5000},
+        {'t': 'tool', 'kind': 'web', 'tool': 'WebSearch', 'target': 'demo'},
+        {
+          't': 'tool',
+          'kind': 'browser',
+          'tool': 'browser_screenshot',
+          'target': 'Page',
+          'images': [
+            {'type': 'image/png', 'data': base64Encode(png)},
+          ],
+        },
+        {'t': 'text', 'text': 'Done', 'final': true},
+      ];
+      c.notifyListeners();
+      await tester.pumpAndSettle();
+      final badges = find.byType(StepWebIcons);
+      expect(
+        find.descendant(of: badges, matching: find.byType(SvgPicture)),
+        findsNWidgets(2),
+      );
+      final bundle = DefaultAssetBundle.of(tester.element(badges));
+      await tester.runAsync(() async {
+        for (final path in [
+          'icons/lucide-chrome.svg',
+          'icons/ph-globe-simple.svg',
+          'icons/mcp.svg',
+          'model_icons/claude.svg',
+          'provider_logos/antigravity.png',
+        ]) {
+          expect(
+            (await bundle.load('assets/$path')).lengthInBytes,
+            greaterThan(0),
+          );
+        }
+      });
+      final thumb = find.descendant(
+        of: find.byType(StepThumbnails),
+        matching: find.byType(Image),
+      );
+      expect(tester.getSize(thumb), const Size(32, 18));
+      await tester.tap(thumb);
+      await tester.pumpAndSettle();
+      final preview = find.descendant(
+        of: find.byType(InteractiveViewer),
+        matching: find.byType(Image),
+      );
+      expect((tester.widget<Image>(preview).image as MemoryImage).bytes, png);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(InteractiveViewer), findsNothing);
+      expect(
+        tester.widget<WorkFoldLine>(find.byType(WorkFoldLine)).expanded,
+        isFalse,
+      );
+      await tester.pumpWidget(const SizedBox());
+      c.dispose();
+    },
+  );
+
   testWidgets('right click edits the composer and keeps the selected text', (
     tester,
   ) async {
@@ -743,6 +937,13 @@ void main() {
     checkAlignment();
     await checkToast('light');
     await shot('alignment031');
+    if (capture != null) {
+      tester.view.physicalSize = const Size(1413, 933);
+      await tester.pumpAndSettle();
+      await shot('workspace-header');
+      tester.view.physicalSize = const Size(1220, 760);
+      await tester.pumpAndSettle();
+    }
     final originalItems = c.items;
     const lastPrompt = '提交推送并部署后端';
     c.items = [
@@ -891,42 +1092,43 @@ void main() {
     final newChatRow = find
         .ancestor(of: newChat, matching: find.byType(Row))
         .first;
-    final plus = find.descendant(
+    final chatIcon = find.descendant(
       of: newChatRow,
-      matching: find.byIcon(Icons.add_rounded),
+      matching: find.byType(SvgPicture),
     );
     final button = find
         .ancestor(of: newChatRow, matching: find.byType(AnimatedContainer))
         .first;
-    final idle = BoxDecoration(
-      color: AppColors.code,
-      borderRadius: BorderRadius.circular(Islands.controlRadius),
-      border: Border.all(color: Islands.border),
-    );
-    final hovered = idle.copyWith(
-      color: Color.alphaBlend(AppColors.bubbleHover, AppColors.code),
-    );
     AnimatedContainer newChatCard() => tester.widget<AnimatedContainer>(button);
-    expect(tester.getSize(plus), const Size.square(16));
+    final idle = newChatCard().decoration! as ThicknessBorderDecoration;
+    expect(tester.getSize(chatIcon), const Size.square(16));
     expect(tester.getSize(button).height, 30);
     expect(newChatCard().duration, const Duration(milliseconds: 120));
-    expect(newChatCard().decoration, idle);
-    final position = tester.getTopLeft(plus);
+    final position = tester.getTopLeft(chatIcon);
     final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await pointer.addPointer(location: tester.getCenter(newChat));
     await tester.pumpAndSettle();
-    expect(newChatCard().decoration, hovered);
+    final hovered = newChatCard().decoration! as ThicknessBorderDecoration;
+    expect(hovered.color, isNot(idle.color));
     await shot('new-chat-hover');
     await pointer.down(tester.getCenter(newChat));
     await tester.pump(const Duration(milliseconds: 150));
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(plus), position);
+    expect(tester.getTopLeft(chatIcon).dy, closeTo(position.dy + 0.5, 0.01));
     expect(newChatCard().decoration, hovered);
     await pointer.cancel();
     await pointer.removePointer();
     await tester.pumpAndSettle();
     expect(newChatCard().decoration, idle);
-    await tester.tap(find.text('搜索').first);
+    final center = find.byType(IdeCommandCenter);
+    expect(center, findsOneWidget);
+    expect(tester.getSize(center).width, 432);
+    expect(
+      find.descendant(of: center, matching: find.text('P')),
+      findsOneWidget,
+    );
+    expect(find.text('搜索'), findsOneWidget);
+    await tester.tap(find.text('搜索'));
     await tester.pumpAndSettle();
     final palette = find.byType(SearchPalette);
     expect(palette, findsOneWidget);
@@ -957,7 +1159,12 @@ void main() {
     expect(find.byType(IdeFindWidget), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('搜索').first);
+    final searchModifier = Platform.isMacOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await tester.sendKeyDownEvent(searchModifier);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    await tester.sendKeyUpEvent(searchModifier);
     await tester.pumpAndSettle();
     await tester.tap(find.descendant(of: palette, matching: find.text('文件')));
     await tester.pumpAndSettle();
@@ -1022,15 +1229,30 @@ void main() {
     await tester.tap(find.text('技能').first);
     await tester.pumpAndSettle();
     expect(page, findsNothing);
-    await tester.tap(find.text('Studio PC').last);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(OpenInEditorButton),
+        matching: find.byIcon(Codicons.chevronDown),
+      ),
+    );
     await tester.pumpAndSettle();
+    expect(find.text('复制路径'), findsOneWidget);
     expect(find.text('设备管理'), findsOneWidget);
     expect(find.text('远程屏幕'), findsNWidgets(2));
-    expect(find.text('项目文件'), findsNothing);
+    expect(find.text('项目文件'), findsOneWidget);
     expect(find.text('更改与任务'), findsNothing);
     await shot('devices032');
     await tester.tapAt(const Offset(600, 450));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Fast Ide'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BackToChatButton), findsOneWidget);
+    expect(find.byType(RemotePanel), findsOneWidget);
+    expect(find.byType(ChatHistoryView), findsNothing);
+    await shot('fast-ide');
+    await tester.tap(find.byType(BackToChatButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatHistoryView), findsOneWidget);
     await tester.tap(find.byIcon(Codicons.settingsGear).last);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('settings-appearance')));
