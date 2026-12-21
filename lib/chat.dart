@@ -102,71 +102,60 @@ class _AttachmentMenu implements ChatItemMenu {
   }
 }
 
-Widget _imageAttachments(
+Widget _attachmentTile(
   BuildContext context,
-  List<Json> added,
-  ValueChanged<Json>? remove, {
-  List? originals,
-}) {
-  final sources = [...?originals, ...added];
-  final images = [for (final source in sources) _decodeAttachment(map(source))];
-  final gallery = images.nonNulls.toList();
-  Widget tile(int index, ImageAttachment image) {
-    void preview() {
-      if (!context.mounted) return;
-      showImageGallery(
-        context,
-        count: gallery.length,
-        index: gallery.indexOf(image),
-        load: (i) => SynchronousFuture(gallery[i]),
-        menu: (i) => _AttachmentMenu(gallery[i]),
-      );
-    }
-
-    return IdeHover(
-      message: image.name ?? ui('图片'),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: preview,
-          onSecondaryTapUp: (event) => _AttachmentMenu(
-            image,
-            preview: preview,
-          ).show(context, event.globalPosition),
-          // Override the widgets' single-image preview and desktop menu.
-          child: IgnorePointer(
-            child: originals == null
-                ? ComposerImageChip(
-                    number: index + 1,
-                    image: image,
-                    textStyle: small,
-                  )
-                : ImageThumbnails(images: [image]),
-          ),
-        ),
-      ),
+  ImageAttachment image,
+  List<ImageAttachment> gallery,
+  Widget child,
+) {
+  void preview() {
+    if (!context.mounted) return;
+    showImageGallery(
+      context,
+      count: gallery.length,
+      index: gallery.indexOf(image),
+      load: (i) => SynchronousFuture(gallery[i]),
+      menu: (i) => _AttachmentMenu(gallery[i]),
     );
   }
 
-  final kept = originals?.length ?? 0;
+  return IdeHover(
+    message: image.name ?? ui('图片'),
+    child: MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: preview,
+        onSecondaryTapUp: (event) => _AttachmentMenu(
+          image,
+          preview: preview,
+        ).show(context, event.globalPosition),
+        // Override the widgets' single-image preview and desktop menu.
+        child: IgnorePointer(child: child),
+      ),
+    ),
+  );
+}
+
+Widget _imageAttachments(BuildContext context, List<Json> sources) {
+  final images = sources.map(_decodeAttachment).toList();
+  final gallery = images.nonNulls.toList();
   return SingleChildScrollView(
     scrollDirection: Axis.horizontal,
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
     child: Row(
       spacing: 6,
       children: [
-        for (final (i, image) in images.indexed) ...[
+        for (final image in images)
           if (image != null)
-            tile(i, image)
+            _attachmentTile(
+              context,
+              image,
+              gallery,
+              ImageThumbnails(images: [image]),
+            )
           else
             Icon(Icons.broken_image_outlined, color: AppColors.textFaint),
-          if (i >= kept && remove != null)
-            KeyedSubtree(
-              key: ValueKey('remove-image-${i - kept}'),
-              child: tool(Codicons.close, ui('移除'), () => remove(sources[i])),
-            ),
-        ],
       ],
     ),
   );
@@ -198,17 +187,22 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   Controller get c => widget.c;
   late final String id = c.selection;
   late final draft = c.drafts.putIfAbsent(id, ChatDraft.new);
-  late final input = TextEditingController(text: draft.text);
+  late final input = _ComposerInput(c, draft);
   late final feed = RemoteFeed(c);
   late final LinkedChats links;
   late final focus = _composerFocus(input);
   late final paste = _ComposerPaste(
     () => mounted && !sending && c.selection == id,
-    (added) => setState(() {
-      images.addAll(added);
-      retryId = null;
-    }),
+    addImages,
   );
+
+  void addImages(List<Json> added) {
+    setState(() {
+      input.insertImages(added);
+      saveText(input.text);
+    });
+    focus.requestFocus();
+  }
 
   List<String> picked = const [];
   void pick(List<String> replies) {
@@ -221,7 +215,6 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     if (c.group != null ||
         feed.live ||
         c.update?.interaction != null ||
-        images.isNotEmpty ||
         sending) {
       return const SizedBox.shrink();
     }
@@ -336,20 +329,16 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
       if (mounted) setState(() => sending = false);
     }
 
-    // The host numbers the attachments again when it receives the edit.
-    var text = message.text;
-    for (final image in message.images) {
-      if (image.number case final number?) {
-        text = text.replaceAll(imageReference(number), '');
-      }
-      images.add({
-        'name': image.name ?? ui('图片'),
-        'type': image.mediaType,
-        'data': base64Encode(image.bytes),
-      });
-    }
+    _ComposerInput.appendMessage(draft, message.text.trimRight(), [
+      for (final image in message.images)
+        {
+          'name': image.name ?? ui('图片'),
+          'type': image.mediaType,
+          'data': base64Encode(image.bytes),
+          'n': ?image.number,
+        },
+    ]);
     draft.beforeIds = [for (final entry in queue.skip(index + 1)) entry.$1];
-    draft.text += text.trimRight();
     if (!mounted || id != c.selection) return;
     change(draft.text);
     focus.requestFocus();
@@ -361,7 +350,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   }
 
   void send([bool now = false]) => guard(() async {
-    final text = input.text.trim();
+    final text = input.message.trim();
     if (sending || id != c.selection || text.isEmpty && images.isEmpty) return;
     setState(() => sending = true);
     retryId ??= encodeKey(randomBytes(16));
@@ -369,7 +358,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
       final turn = await c.send(
         text,
         now: now,
-        images: images.toList(),
+        images: input.attachments,
         mentions: mentions.where((p) => text.contains('@$p')).toList(),
         ref: ref,
         requestId: retryId,
@@ -403,15 +392,14 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     if (['jpg', 'jpeg', 'png', 'gif', 'webp'].contains(ext) &&
         await file.length() <= LinkLimits.image) {
       final bytes = await file.readAsBytes();
-      if (mounted) {
-        setState(() {
-          images.add({
+      if (mounted && !sending && c.selection == id) {
+        addImages([
+          {
             'name': file.name,
             'data': base64Encode(bytes),
             'type': 'image/${ext == 'jpg' ? 'jpeg' : ext}',
-          });
-          retryId = null;
-        });
+          },
+        ]);
       }
       return;
     }
@@ -453,8 +441,8 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
       await c.call(LinkMethods.cancelPolishPrompt, {'id': old});
       return;
     }
-    final text = input.text;
-    if (text.trim().isEmpty) return;
+    if (input.message.trim().isEmpty) return;
+    final text = input.polishText;
     final request = encodeKey(randomBytes(12));
     setState(() => polishing = request);
     try {
@@ -463,8 +451,9 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
         'text': text,
         'project': ?c.project,
       });
-      if (mounted && polishing == request && text == input.text) {
-        change(result['text']);
+      if (mounted && polishing == request && text == input.polishText) {
+        input.polished(result['text']);
+        saveText(input.text);
       }
     } finally {
       if (mounted && polishing == request) setState(() => polishing = null);
@@ -834,17 +823,6 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                               ui('取消引用'),
                               () => setState(() => ref = null),
                             ),
-                          ),
-                        if (images.isNotEmpty)
-                          _imageAttachments(
-                            context,
-                            images,
-                            sending
-                                ? null
-                                : (image) => setState(() {
-                                    images.remove(image);
-                                    saveText(input.text);
-                                  }),
                           ),
                         if (u != null)
                           _BackgroundTasks(

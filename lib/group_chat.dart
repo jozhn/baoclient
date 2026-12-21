@@ -176,7 +176,7 @@ class _GroupPicturesState extends State<_GroupPictures> {
     future: pictures,
     builder: (context, snapshot) => snapshot.data == null
         ? const SizedBox(height: 60)
-        : _imageAttachments(context, const [], null, originals: snapshot.data!),
+        : _imageAttachments(context, snapshot.data!),
   );
 }
 

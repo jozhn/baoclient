@@ -12,8 +12,6 @@ import 'package:baocode/ide/ide_notifications.dart';
 import 'package:baocode/ide/ide_status_bar.dart' show IdeStatusBar;
 import 'package:baocode/chat/composer/composer_embeds.dart'
     show ComposerImageChip;
-import 'package:baocode/chat/widgets/image_thumbnails.dart'
-    show ImageThumbnails;
 import 'package:baocode/ide/ide_hover.dart' show IdeHover, IdeHoverBox;
 import 'package:baocode/ide/ide_modal.dart' show IdeModal, IdeModalSurface;
 import 'package:baocode/chat/widgets/turn_footer.dart';
@@ -527,6 +525,112 @@ void main() {
     },
   );
 
+  testWidgets(
+    'pasted images occupy the caret and survive typing, undo and draft restoration',
+    (tester) async {
+      final c =
+          TestController(LinkStore(File('unused'), LinkIdentity.generate()))
+            ..device = 'desktop'
+            ..online = true
+            ..target = const DeviceInfo(
+              name: 'Studio',
+              kind: 'windows',
+              system: 'Windows',
+            )
+            ..session = 's'
+            ..project = 'p'
+            ..update = LinkSessionUpdate.fromJson({'session': 's'})
+            ..state = LinkState.fromJson({
+              'projects': [
+                {'id': 'p', 'name': 'Project'},
+              ],
+            })
+            ..items = [
+              {'t': 'user', 'text': '[Image #2]'},
+            ];
+      addTearDown(c.dispose);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const window = MethodChannel('baocode/window');
+      final png = File('assets/app_icon.png').readAsBytesSync();
+      var pasteNumber = 0;
+      messenger.setMockMethodCallHandler(window, (call) async {
+        if (call.method == 'readPasteboardImages') {
+          return [
+            {
+              'type': 'image/png',
+              'name': 'paste-${++pasteNumber}.png',
+              'bytes': png,
+            },
+          ];
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+      Future<void> show() async {
+        await tester.pumpWidget(BaoApp(c, discover: false));
+        c.notifyListeners();
+        await tester.pumpAndSettle();
+        expect(find.byType(Chat), findsOneWidget);
+      }
+
+      Future<void> shortcut(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await show();
+      final field = find.byType(TextField).last;
+      final chips = find.descendant(
+        of: field,
+        matching: find.byType(ComposerImageChip),
+      );
+      final input = tester.widget<TextField>(field).controller!;
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await shortcut(LogicalKeyboardKey.keyV);
+      expect(input.text, '\uFFFC ');
+      expect(input.selection.extentOffset, 2);
+      expect(tester.widget<ComposerImageChip>(chips).number, 3);
+      await tester.enterText(field, '${input.text}前面替换后面');
+      input.selection = const TextSelection(baseOffset: 4, extentOffset: 6);
+      await shortcut(LogicalKeyboardKey.keyV);
+      expect(input.text, '\uFFFC 前面 \uFFFC 后面');
+      expect(input.selection.extentOffset, 7);
+      expect(
+        tester.getTopLeft(chips.first).dy,
+        closeTo(tester.getTopLeft(chips.last).dy, 1),
+      );
+      await tester.pump(const Duration(milliseconds: 700));
+      input.selection = const TextSelection.collapsed(offset: 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(tester.widget<ComposerImageChip>(chips).number, 4);
+      await shortcut(LogicalKeyboardKey.keyZ);
+      expect(chips, findsNWidgets(2));
+      expect(tester.widget<ComposerImageChip>(chips.first).number, 3);
+      input.selection = const TextSelection(baseOffset: 0, extentOffset: 2);
+      await shortcut(LogicalKeyboardKey.keyV);
+      expect(tester.widget<ComposerImageChip>(chips.first).number, 5);
+      await tester.pumpWidget(const SizedBox());
+      await show();
+      expect(chips, findsNWidgets(2));
+      await tester.tap(field);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      final sent = c.queueCalls.single.$2;
+      expect(sent['text'], '前面 后面');
+      expect((sent['images'] as List).map((i) => i['name']), [
+        'paste-3.png',
+        'paste-2.png',
+      ]);
+      expect(chips, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets('right click edits the composer and keeps the selected text', (
     tester,
   ) async {
@@ -691,10 +795,16 @@ void main() {
     expect(images, hasLength(1));
     expect(images.single['type'], 'image/png');
     expect(base64Decode(images.single['data']), png);
-    expect(input.text, 'abc!');
-    await choose('粘贴');
+    expect(input.text, 'abc! \uFFFC ');
+    expect(input.selection.extentOffset, input.text.length);
+    final chips = find.descendant(
+      of: field,
+      matching: find.byType(ComposerImageChip),
+    );
+    expect(chips, findsOneWidget);
+    expect(tester.getRect(field).contains(tester.getCenter(chips)), isTrue);
+    await choose('粘贴', x: 230);
     expect(images, hasLength(2));
-    final chips = find.byType(ComposerImageChip);
     expect(chips, findsNWidgets(2));
     await tester.tapAt(
       tester.getCenter(chips.first),
@@ -721,20 +831,25 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(images, hasLength(2));
-    await tester.tap(find.byKey(const ValueKey('remove-image-1')));
+    input.selection = TextSelection.collapsed(
+      offset: input.text.lastIndexOf('\uFFFC') + 1,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
     await tester.pumpAndSettle();
     expect(images, hasLength(1));
-    await choose('粘贴');
+    expect(chips, findsOneWidget);
+    await choose('粘贴', x: 230);
     expect(images, hasLength(2));
     expect(c.queueCalls, isEmpty);
     hasImage = false;
     clipboard = 'xyz';
     input.selection = const TextSelection(baseOffset: 0, extentOffset: 3);
     await paste();
-    expect(input.text, 'xyz!');
+    expect(input.text, startsWith('xyz!'));
     expect(images, hasLength(2));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
+    expect(c.queueCalls.single.$2['text'], 'xyz!');
     expect(c.queueCalls.single.$2['images'], hasLength(2));
     expect(images, isEmpty);
     hasImage = true;
@@ -767,16 +882,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(nativeItems!.first['label'], '剪切');
     expect(editing.selection.textInside(editing.text), editing.text);
+    final inlineChips = find.descendant(
+      of: editor,
+      matching: find.byType(ComposerImageChip),
+    );
+    expect(inlineChips, findsOneWidget);
+    editing.selection = TextSelection.collapsed(offset: editing.text.length);
     await paste();
     expect(images, isEmpty);
+    expect(inlineChips, findsNWidgets(2));
     expect(
-      find.descendant(
-        of: find.byType(InlineMessageEditor),
-        matching: find.byType(ImageThumbnails),
-      ),
-      findsWidgets,
+      tester
+          .widgetList<ComposerImageChip>(inlineChips)
+          .map((chip) => chip.number),
+      [1, 2],
     );
-    expect(find.byKey(const ValueKey('remove-image-0')), findsOneWidget);
+    expect(editing.text, '\uFFFC original \uFFFC ');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(c.edited!['text'], 'original');
@@ -906,9 +1027,13 @@ void main() {
     expect(c.queueCalls.last.$2, {'session': 's', 'id': 'a'});
     expect(
       tester.widget<TextField>(composer).controller!.text,
-      'draft one\ntwo',
+      'draft one\ntwo\n\uFFFC',
     );
-    expect(find.byType(ComposerImageChip), findsOneWidget);
+    final restored = find.descendant(
+      of: composer,
+      matching: find.byType(ComposerImageChip),
+    );
+    expect(tester.widget<ComposerImageChip>(restored).number, 2);
     queue([second]);
     await tester.pumpAndSettle();
     expect(find.text('1 条排队中 · 当前任务结束后依次发送'), findsOneWidget);

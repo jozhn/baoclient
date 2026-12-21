@@ -218,6 +218,7 @@ class LinkStore implements ColorThemeStorage {
 }
 
 class ChatDraft {
+  // Each object replacement character holds one image, in document order.
   String text = '';
   final images = <Json>[];
   // After editing a queued message, resend before the first surviving successor.

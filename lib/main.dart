@@ -170,6 +170,7 @@ import 'updates.dart';
 import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 
 part 'chat.dart';
+part 'composer_input.dart';
 part 'bot_chat.dart';
 part 'group_chat.dart';
 part 'remote_interaction.dart';

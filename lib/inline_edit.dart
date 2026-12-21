@@ -2,23 +2,25 @@ part of 'main.dart';
 
 /// A separate buffer for a sent message. Paging shifts the visible indexes,
 /// but never the item this buffer targets.
-class EditDraft {
-  EditDraft(this.c, int i)
+class _EditDraft {
+  _EditDraft(this.c, int i)
     : selection = c.selection,
       origin = i - c.prepended,
-      source = map(c.items[i]),
-      input = TextEditingController(
-        text: c.bot == null
-            ? map(c.items[i])['text'] as String? ?? ''
-            : _withoutBotNotes(map(c.items[i])['text'] as String? ?? ''),
-      );
+      source = map(c.items[i]) {
+    final text = source['text'] as String? ?? '';
+    final draft = ChatDraft();
+    _ComposerInput.appendMessage(
+      draft,
+      c.bot == null ? text : _withoutBotNotes(text),
+      (source['images'] as List? ?? const []).map(map).toList(),
+    );
+    input = _ComposerInput(c, draft);
+  }
   final Controller c;
   final String selection;
   final int origin;
   final Json source;
-  late final originalImages = source['images'] as List? ?? const [];
-  final addedImages = <Json>[];
-  final TextEditingController input;
+  late final _ComposerInput input;
   late final focus = _composerFocus(input);
   int get index => origin + c.prepended;
   bool get current {
@@ -56,11 +58,12 @@ class InlineMessageEditor extends StatefulWidget {
 }
 
 class _InlineMessageEditorState extends State<InlineMessageEditor> {
-  late final draft = EditDraft(widget.controller, widget.index);
+  late final draft = _EditDraft(widget.controller, widget.index);
   late final paste = _ComposerPaste(
     () => mounted && !busy && draft.current,
     (images) => setState(() {
-      draft.addedImages.addAll(images);
+      draft.input.insertImages(images);
+      draft.focus.requestFocus();
       review = null;
     }),
   );
@@ -101,7 +104,8 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
       await c.call(LinkMethods.cancelPolishPrompt, {'id': id});
       return;
     }
-    final text = draft.input.text;
+    if (draft.input.message.trim().isEmpty) return;
+    final text = draft.input.polishText;
     final request = encodeKey(randomBytes(12));
     setState(() => polishing = request);
     try {
@@ -112,9 +116,9 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
       });
       if (mounted &&
           polishing == request &&
-          draft.input.text == text &&
+          draft.input.polishText == text &&
           result['text'] is String) {
-        draft.input.text = result['text'];
+        draft.input.polished(result['text']);
         draft.focus.requestFocus();
       }
     } finally {
@@ -123,8 +127,8 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
   });
   void submit({bool? revert}) => guard(() async {
     if (busy || polishing != null || c.update?.live == true) return;
-    final text = draft.input.text;
-    final images = [...draft.originalImages, ...draft.addedImages];
+    final text = draft.input.message.trimRight();
+    final images = draft.input.attachments;
     if (text.trim().isEmpty && images.isEmpty) return;
     final stale = zh
         ? '此消息已变化，请重新打开编辑。'
@@ -185,18 +189,6 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (draft.originalImages.isNotEmpty || draft.addedImages.isNotEmpty)
-              _imageAttachments(
-                context,
-                draft.addedImages,
-                busy
-                    ? null
-                    : (image) => setState(() {
-                        draft.addedImages.remove(image);
-                        review = null;
-                      }),
-                originals: draft.originalImages,
-              ),
             Flexible(
               child: Container(
                 constraints: BoxConstraints(
@@ -261,11 +253,7 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                       valueListenable: draft.input,
                       builder: (_, v, _) => ChatComposer.submitButton(
                         streaming: false,
-                        enabled:
-                            !blocked &&
-                            (v.text.trim().isNotEmpty ||
-                                draft.addedImages.isNotEmpty ||
-                                draft.originalImages.isNotEmpty),
+                        enabled: !blocked && v.text.trim().isNotEmpty,
                         onSend: submit,
                         onStop: () {},
                       ),
