@@ -14,9 +14,25 @@ import 'package:baocode/base/smooth_scroll.dart' show BaoScrollBehavior;
 import 'package:baocode/base/mouse_navigation.dart';
 import 'package:baocode/chat/agent_view.dart';
 import 'package:baocode/chat/chat_feed.dart';
-import 'package:baocode/chat/chat_keys.dart' show ChatKeys;
-import 'package:baocode/keybindings/chat_keybindings.dart' show ChatCommandIds;
+import 'package:baocode/chat/chat_keys.dart' show ChatKeys, ChatKeyTarget;
+import 'package:baocode/keybindings/chat_keybindings.dart'
+    show ChatCommandIds, ChatContextKeys;
+import 'package:baocode/chat/panels/interaction_panel.dart'
+    show InteractionPanel;
+import 'package:baocode/kernel/kernel_types.dart' as interaction;
+import 'package:baocode/chat/session_links.dart';
+import 'package:baocode/chat/side_panel/file_link.dart'
+    show FileLineRange, FileLink;
+import 'package:baocode/chat/side_panel/file_preview.dart'
+    show FilePreviewTextButton;
+import 'package:baocode/ide/host_paths.dart' show hostPathsFor;
+import 'package:baocode/ide/markdown/markdown_preview.dart'
+    show IdeMarkdownPreview, isMarkdownPath;
 import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/chat/widgets/markdown_view.dart' show MarkdownView;
+import 'package:baocode/chat/panels/goal_panel.dart';
+import 'package:baocode/chat/panels/todo_panel.dart';
+import 'package:baocode/chat/todo_board.dart';
 import 'package:baocode/chat/widgets/agent_step.dart';
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart'
@@ -47,6 +63,8 @@ import 'package:baocode/kernel/kernel_types.dart'
         KernelOptionGroup,
         KernelTask,
         KernelTaskKind,
+        GoalState,
+        KernelGoal,
         ContextUsage,
         ContextSegment,
         RateLimitWindow,
@@ -101,7 +119,8 @@ import 'package:baocode/ide/ide_menu.dart'
         showIdeMenu;
 import 'package:baocode/theme/material_file_icons.dart'
     show FileIcon, FolderIcon;
-import 'package:baocode/ide/ide_code_editor.dart' show IdeCodeEditor;
+import 'package:baocode/ide/ide_code_editor.dart'
+    show IdeCodeEditor, IdeCodeEditorState;
 import 'package:baocode/ide/ide_code_diff.dart' show IdeCodeDiff;
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart'
     show EditorSurfaceController;
@@ -152,6 +171,10 @@ import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 
 part 'chat.dart';
 part 'bot_chat.dart';
+part 'group_chat.dart';
+part 'remote_interaction.dart';
+part 'chat_progress.dart';
+part 'linked_chats.dart';
 part 'background_tasks.dart';
 part 'sidebar.dart';
 part 'workspace_header.dart';
@@ -580,6 +603,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
 
   final recentActions = <String>[];
   String? previewPath;
+  FileLineRange? previewRange;
   int previewRevision = 0;
   String filter = '全部';
   SidebarGrouping grouping = SidebarGrouping.project;
@@ -875,10 +899,18 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
       dockKey = c.selection;
       panelName = '文件';
       previewPath = null;
+      previewRange = null;
     });
   }
 
-  void side(String name, {String? path}) {
+  void openChatFile(RemoteFileTarget file) {
+    final changes = c.update?.changes ?? const [];
+    final diff =
+        file.diff && changes.any((change) => change['path'] == file.path);
+    side(diff ? '变更' : '文件', path: file.path, range: file.range);
+  }
+
+  void side(String name, {String? path, FileLineRange? range}) {
     if (skills) setState(() => skills = false);
     if (name == '更改与任务') {
       guard(() => tasks(context, c));
@@ -896,6 +928,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           child: RemotePanel(
             c,
             initialFile: path,
+            initialRange: range,
             changes: name == '变更',
             onClose: () => Navigator.pop(x),
           ),
@@ -905,6 +938,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     }
     setState(() {
       previewPath = path;
+      previewRange = range;
       if (path != null) previewRevision++;
       panelName = name;
       dockKey = c.selection;
@@ -1340,11 +1374,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                           toggleContext,
                                                       onProject: startProject,
                                                       onFiles: () => side('文件'),
-                                                      onOpenFile: (path) =>
-                                                          side(
-                                                            '文件',
-                                                            path: path,
-                                                          ),
+                                                      onOpenFile: openChatFile,
                                                     ),
                                             ),
                                             if (project != null &&
@@ -1390,6 +1420,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                       previewRevision,
                                     )),
                                     initialFile: previewPath,
+                                    initialRange: previewRange,
                                     changes: panelName == '变更',
                                     onClose: closeDock,
                                   ),

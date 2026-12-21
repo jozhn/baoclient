@@ -79,12 +79,14 @@ class RemotePanel extends StatefulWidget {
     this.c, {
     super.key,
     this.initialFile,
+    this.initialRange,
     required this.changes,
     required this.onClose,
   });
   final Controller c;
   final bool changes;
   final String? initialFile;
+  final FileLineRange? initialRange;
   final VoidCallback onClose;
   @override
   State<RemotePanel> createState() => _RemotePanelState();
@@ -115,7 +117,11 @@ class _RemotePanelState extends State<RemotePanel> {
   @override
   void initState() {
     super.initState();
-    filePath = widget.initialFile;
+    if (changes) {
+      changePath = widget.initialFile;
+    } else {
+      filePath = widget.initialFile;
+    }
     if (filePath != null) {
       final parts = filePath!.split('/');
       for (var i = 1; i < parts.length; i++) {
@@ -361,6 +367,9 @@ class _RemotePanelState extends State<RemotePanel> {
                                   c,
                                   path,
                                   diff: changes,
+                                  range: path == widget.initialFile
+                                      ? widget.initialRange
+                                      : null,
                                   key: ValueKey((
                                     selection,
                                     path,
@@ -803,6 +812,7 @@ class _Preview extends StatefulWidget {
     this.path, {
     super.key,
     required this.diff,
+    this.range,
     required this.onClose,
     required this.onRefresh,
     this.onAction,
@@ -810,6 +820,7 @@ class _Preview extends StatefulWidget {
   final Controller c;
   final String path;
   final bool diff;
+  final FileLineRange? range;
   final VoidCallback onClose, onRefresh;
   final Future<void> Function(bool undo)? onAction;
   @override
@@ -819,8 +830,19 @@ class _Preview extends StatefulWidget {
 class _PreviewState extends State<_Preview> {
   String tr(String zh, String en) => _panelText(context, zh, en);
   late final controller = EditorSurfaceController();
+  final _editor = GlobalKey<IdeCodeEditorState>();
+  late final selection = widget.c.selection;
+  late final project = widget.c.project;
   late final result = load();
-  late bool diff = widget.diff;
+  bool diff = false, rendered = false;
+  int? previewLine;
+
+  bool get current =>
+      mounted &&
+      widget.c.online &&
+      widget.c.selection == selection &&
+      widget.c.project == project;
+
   @override
   void dispose() {
     controller.dispose();
@@ -828,15 +850,86 @@ class _PreviewState extends State<_Preview> {
   }
 
   Future<Json> load() async {
+    if (!current) return {};
     final data = await _readPreview(widget.c, widget.path);
-    if (!mounted) return data;
+    if (!current) return {};
     if (data['text'] case final String text) {
+      diff = widget.diff && data['original'] is String;
+      rendered = !diff && isMarkdownPath(widget.path);
       controller.document.replaceText(text);
       controller
         ..syncFromDocument(reveal: false)
         ..detectIndentation();
+      revealSource();
     }
     return data;
+  }
+
+  void revealSource() {
+    final range = widget.range;
+    if (range == null || rendered || diff) return;
+    final snapshot = controller.document.snapshot;
+    final first = (range.start - 1).clamp(0, snapshot.lineStarts.length - 1);
+    final last = (range.end - 1).clamp(first, snapshot.lineStarts.length - 1);
+    final start = (snapshot.lineStarts[first] + (range.column ?? 1) - 1).clamp(
+      snapshot.lineStarts[first],
+      snapshot.contentEnds[first],
+    );
+    controller.select(start, start, reveal: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _editor.currentState?.revealRange(
+        start,
+        snapshot.contentEnds[last],
+        center: true,
+        animate: true,
+        pulse: true,
+      );
+    });
+  }
+
+  Widget markdown() {
+    final c = widget.c;
+    final root = _projectRoot(c) ?? '';
+    final host = hostPathsFor(root);
+    final range = widget.range;
+    return IdeMarkdownPreview(
+      path: host.normalize(host.join(root, widget.path)),
+      pathContext: host,
+      model: controller.document,
+      readOnly: true,
+      initialRange: range == null ? null : (range.start, range.end),
+      initialLine: range == null ? previewLine : null,
+      onLeave: (line) => previewLine = line,
+      readBytes: (path) async {
+        // Unlike chat screenshots, document images must be in this project.
+        final relative = remoteHostPath(root, path);
+        if (relative != null) {
+          final image = await readRemoteImage(
+            c,
+            relative,
+            project: project,
+            current: () => current,
+          );
+          if (image != null) return image.bytes;
+        }
+        throw const FormatException('Image unavailable');
+      },
+      onOpenFile: (path, fragment) {
+        final relative = remoteHostPath(root, path);
+        if (!current || relative == null) return;
+        final lines = fragment == null
+            ? null
+            : FileLink.parseHref('x#$fragment')?.range;
+        unawaited(preview(context, c, relative, range: lines, diff: false));
+      },
+      onOpenExternal: (uri) {
+        if (current &&
+            (uri.scheme == 'https' || uri.scheme == 'http') &&
+            uri.host.isNotEmpty) {
+          unawaited(openExternal(uri.toString()));
+        }
+      },
+    );
   }
 
   @override
@@ -850,6 +943,7 @@ class _PreviewState extends State<_Preview> {
         final text = data?['text'];
         final picture = data?['picture'];
         final ready = snapshot.connectionState == ConnectionState.done;
+        final hasMarkdown = text is String && isMarkdownPath(path);
         final body = switch ((ready, text, original, picture)) {
           (false, _, _, _) => const Center(child: PixelLoader.agent()),
           (_, _, _, final Uint8List bytes) => InteractiveViewer(
@@ -860,9 +954,16 @@ class _PreviewState extends State<_Preview> {
               ),
             ),
           ),
+          (_, String(), _, _) when rendered => markdown(),
           (_, final String now, final String before, _) when diff =>
-            IdeCodeDiff(path: path, original: before, modified: now),
+            IdeCodeDiff(
+              path: path,
+              original: before,
+              modified: now,
+              line: widget.range?.start,
+            ),
           (_, String(), _, _) => IdeCodeEditor(
+            key: _editor,
             path: path,
             controller: controller,
             readOnly: true,
@@ -949,7 +1050,11 @@ class _PreviewState extends State<_Preview> {
                     tool(
                       Codicons.diff,
                       tr('切换差异视图', 'Toggle diff'),
-                      () => setState(() => diff = !diff),
+                      () => setState(() {
+                        diff = !diff;
+                        rendered = false;
+                        revealSource();
+                      }),
                     ),
                   tool(Codicons.refresh, tr('刷新', 'Refresh'), widget.onRefresh),
                   tool(
@@ -960,8 +1065,11 @@ class _PreviewState extends State<_Preview> {
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            Container(
+              height: hasMarkdown ? 30 : null,
+              padding: hasMarkdown
+                  ? const EdgeInsets.only(left: 12, right: 6)
+                  : const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
               child: Row(
                 children: [
                   Expanded(
@@ -975,7 +1083,19 @@ class _PreviewState extends State<_Preview> {
                       ),
                     ),
                   ),
-                  if (text != null)
+                  if (hasMarkdown)
+                    FilePreviewTextButton(
+                      label: !rendered
+                          ? tr('预览', 'Preview')
+                          : diff
+                          ? tr('变更', 'Changes')
+                          : tr('源码', 'Source'),
+                      onPressed: () => setState(() {
+                        rendered = !rendered;
+                        revealSource();
+                      }),
+                    )
+                  else if (text != null)
                     Text(
                       IdeLanguageNames.forPath(path),
                       style: small.copyWith(color: AppColors.textMuted),
@@ -983,7 +1103,7 @@ class _PreviewState extends State<_Preview> {
                 ],
               ),
             ),
-            const Divider(),
+            Divider(height: hasMarkdown ? 1 : null),
             if (widget.onAction != null && text != null && original == null)
               Text(
                 tr(

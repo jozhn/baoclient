@@ -10,9 +10,7 @@ class EditDraft {
       input = TextEditingController(
         text: c.bot == null
             ? map(c.items[i])['text'] as String? ?? ''
-            : ChatCodec.withoutBotEvents(
-                map(c.items[i])['text'] as String? ?? '',
-              ),
+            : _withoutBotNotes(map(c.items[i])['text'] as String? ?? ''),
       );
   final Controller c;
   final String selection;
@@ -221,6 +219,7 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                     style: TextStyle(
                       fontSize: 13.5,
                       height: 1.5,
+                      leadingDistribution: TextLeadingDistribution.even,
                       color: AppColors.textPrimary,
                     ),
                     decoration: const InputDecoration(

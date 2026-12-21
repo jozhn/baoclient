@@ -49,35 +49,6 @@ class _ComposerPaste extends Action<PasteTextIntent> {
       ideInputMenu(context, editor, paste: paste);
 }
 
-Widget _groupTextMenu(BuildContext context, SelectableRegionState region) {
-  final position = region.contextMenuAnchors.primaryAnchor;
-  final items = region.contextMenuButtonItems;
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (!context.mounted || !region.mounted) return;
-    region.hideToolbar();
-    final modifier = Platform.isMacOS ? '⌘' : 'Ctrl+';
-    showIdeMenu(
-      region.context,
-      position: position,
-      entries: [
-        for (final item in items)
-          IdeMenuAction(
-            AdaptiveTextSelectionToolbar.getButtonLabel(region.context, item),
-            keybinding: switch (item.type) {
-              ContextMenuButtonType.copy => '${modifier}C',
-              ContextMenuButtonType.selectAll => '${modifier}A',
-              _ => null,
-            },
-            onSelected: () {
-              if (region.mounted) item.onPressed?.call();
-            },
-          ),
-      ],
-    );
-  });
-  return const SizedBox.shrink();
-}
-
 // Draft and Link attachment maps are immutable. Reuse the decoded bytes as
 // the chat rebuilds, without holding on to a discarded draft.
 final _decodedAttachments = Expando<ImageAttachment>();
@@ -212,7 +183,7 @@ class Chat extends StatefulWidget {
     required this.onFiles,
     this.onOpenFile,
   });
-  final ValueChanged<String>? onOpenFile;
+  final ValueChanged<RemoteFileTarget>? onOpenFile;
   final VoidCallback onFiles;
   final GlobalKey? historyKey;
   final ContextUsage? usage;
@@ -229,6 +200,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   late final draft = c.drafts.putIfAbsent(id, ChatDraft.new);
   late final input = TextEditingController(text: draft.text);
   late final feed = RemoteFeed(c);
+  late final LinkedChats links;
   late final focus = _composerFocus(input);
   late final paste = _ComposerPaste(
     () => mounted && !sending && c.selection == id,
@@ -255,7 +227,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     }
     List<String> values = const [];
     for (final item in feed.decoded.reversed) {
-      if (item is UserMessageItem) break;
+      if (item is UserMessageItem || item is _BotEventBoundary) break;
       if (item is AssistantTextItem && item.suggestions.isNotEmpty) {
         values = item.suggestions;
         break;
@@ -311,6 +283,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     feed.sync();
+    links = LinkedChats(feed);
     c.addListener(feed.sync);
   }
 
@@ -326,6 +299,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     for (final layer in layers) {
       layer.dispose();
     }
+    links.dispose();
     feed.dispose();
     focus.dispose();
     input.dispose();
@@ -646,7 +620,10 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
       c,
       onOpen: widget.onOpenFile,
       onSave: (path) => guard(() => download(c, path)),
-      child: DefaultAssetBundle(bundle: _PanelAssets.instance, child: chat),
+      child: SessionLinks(
+        host: links,
+        child: DefaultAssetBundle(bundle: _PanelAssets.instance, child: chat),
+      ),
     );
   }
 
@@ -686,438 +663,414 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
         constraints: BoxConstraints(maxWidth: ChatWidth.current.value),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-          child: Column(
-            children: [
-              if (empty)
-                const Spacer()
-              else
-                Expanded(
-                  child: c.group == null && n > 0
-                      ? ChatHistoryView(
-                          key: widget.historyKey,
-                          collapseSummaries: c.bot == null,
-                          botMessage: c.bot == null ? null : botMessage,
-                          inferDuration: true,
-                          feed: feed,
-                          onOpenAgent: openAgent,
-                          maxContentWidth: ChatWidth.current.value,
-                          minimap: ChatMinimap.enabled.value,
-                          messageEditor: (index, close, tapRegion, scroll) =>
-                              InlineMessageEditor(
-                                controller: c,
-                                index: index,
-                                close: close,
-                                tapRegion: tapRegion,
-                                scroll: scroll,
-                              ),
-                          onQuote: (text) => change(
-                            '${input.text}> ${text.replaceAll('\n', '\n> ')}\n',
-                          ),
-                          after: (i) {
-                            if (feed.itemAt(i) case PlanItem(
-                              status: PlanStatus.awaiting,
-                            )) {
-                              return IdeButton(
-                                secondary: false,
-                                onPressed: () =>
-                                    guard(() => c.act(LinkMethods.startPlan)),
-                                label: ui('开始执行计划'),
-                              );
-                            }
-                            return null;
-                          },
-                        )
-                      : n == 0
-                      ? Center(
-                          child: Text(
-                            c.session != null && u == null
-                                ? ui('正在加载对话…')
-                                : ui('开始新对话'),
-                            style: titleStyle,
-                          ),
-                        )
-                      : ListView.builder(
-                          reverse: true,
-                          padding: const EdgeInsets.symmetric(vertical: 18),
-                          itemCount: n + (c.earlier ? 1 : 0),
-                          itemBuilder: (_, i) {
-                            final index = n - 1 - i;
-                            if (index < 0) {
-                              return IdeButton(
-                                secondary: true,
-                                onPressed: () => guard(c.history),
-                                label: ui('加载更早的消息'),
-                              );
-                            }
-
-                            final m = c.messages[keys[index]]!;
-                            final sender =
-                                c.state!.bots
-                                    .where((b) => b.id == m.from)
-                                    .firstOrNull
-                                    ?.name ??
-                                (m.from == 'user' ? ui('我') : m.from);
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: label(
-                                        '$sender · ${m.at.toLocal().toString().substring(0, 16)}',
-                                      ),
-                                    ),
-                                    tool(
-                                      Codicons.reply,
-                                      ui('引用'),
-                                      () => setState(() => ref = m.seq),
-                                    ),
-                                  ],
+          child: LayoutBuilder(
+            builder: (context, bounds) => Column(
+              children: [
+                if (empty)
+                  const Spacer()
+                else
+                  Expanded(
+                    child: c.group == null && n > 0
+                        ? ChatHistoryView(
+                            key: widget.historyKey,
+                            collapseSummaries: c.bot == null,
+                            botMessage: c.bot == null ? null : botMessage,
+                            inferDuration: true,
+                            feed: feed,
+                            onOpenAgent: openAgent,
+                            maxContentWidth: ChatWidth.current.value,
+                            minimap: ChatMinimap.enabled.value,
+                            messageEditor: (index, close, tapRegion, scroll) =>
+                                InlineMessageEditor(
+                                  controller: c,
+                                  index: index,
+                                  close: close,
+                                  tapRegion: tapRegion,
+                                  scroll: scroll,
                                 ),
-                                if (m.ref != null)
-                                  label(
-                                    '↪ ${c.messages[m.ref]?.text ?? m.ref}',
-                                  ),
-                                for (final image in m.images)
-                                  FutureBuilder(
-                                    future: groupImages.putIfAbsent(
-                                      image,
-                                      () => c.call(LinkMethods.groupImage, {
-                                        'group': c.group,
-                                        'image': image,
-                                      }),
-                                    ),
-                                    builder: (_, s) => s.data?['data'] == null
-                                        ? const SizedBox()
-                                        : photo(s.data!['data']),
-                                  ),
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 16),
-                                  child: SelectionArea(
-                                    contextMenuBuilder: _groupTextMenu,
-                                    child: AssistantText(m.text),
-                                  ),
-                                ),
-                              ],
-                            );
-                          },
-                        ),
-                ),
-              suggestions(),
-              if (widget.usage case final usage?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: (MediaQuery.sizeOf(context).height * .33)
-                          .clamp(100.0, 330.0),
-                    ),
-                    child: SingleChildScrollView(
-                      primary: false,
-                      child: ContextUsagePanel(
-                        usage: usage,
-                        compactAt: u?.context?['compactAt'] as int?,
-                        stats: planUsage(u?.quota),
-                        onClose: widget.onCloseContext,
-                        onRefreshUsage: () =>
-                            guard(() => c.act(LinkMethods.quota)),
-                      ),
-                    ),
-                  ),
-                ),
-              if (empty && current != null)
-                Row(
-                  children: [
-                    ComposerPicker(
-                      options: projects,
-                      selected: current,
-                      onSelected: (o) {
-                        if (o.id != c.project) widget.onProject(o.id);
-                      },
-                    ),
-                    const SizedBox(width: 4),
-                    IdeButton(
-                      label: ui('打开项目文件'),
-                      secondary: true,
-                      icon: Codicons.folderOpened,
-                      onPressed: widget.onFiles,
-                    ),
-                  ],
-                ),
-              if (question != null)
-                ControlRow(
-                  tileColor: Colors.amber.withAlpha(30),
-                  leading: const Icon(Codicons.question),
-                  title: label('${question['title'] ?? ui('等待确认')}'),
-                  trailing: IdeButton(
-                    secondary: false,
-                    onPressed: () =>
-                        guard(() => answer(context, c, map(question))),
-                    label: ui('处理'),
-                  ),
-                ),
-              if (queue.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: QueuePanel(
-                    stateKey: draft,
-                    messages: queue,
-                    onMove: (key, index) => guard(
-                      () => c.act(LinkMethods.moveQueued, {
-                        'id': key,
-                        'index': index,
-                      }),
-                    ),
-                    onEdit: (key) => guard(() => editQueued(key, queue)),
-                    onSendNow: (key) => guard(
-                      () => c.act(LinkMethods.sendQueuedNow, {'id': key}),
-                    ),
-                    onRemove: (key) => guard(
-                      () => c.act(LinkMethods.cancelQueued, {'id': key}),
-                    ),
-                  ),
-                ),
-              if (ref != null)
-                ControlRow(
-                  title: label('↪ ${c.messages[ref]?.text}'),
-                  trailing: tool(
-                    Codicons.close,
-                    ui('取消引用'),
-                    () => setState(() => ref = null),
-                  ),
-                ),
-              if (images.isNotEmpty)
-                _imageAttachments(
-                  context,
-                  images,
-                  sending
-                      ? null
-                      : (image) => setState(() {
-                          images.remove(image);
-                          saveText(input.text);
-                        }),
-                ),
-              if (u != null && u.tasks.isNotEmpty)
-                _BackgroundTasks(
-                  feed: feed,
-                  stateKey: draft,
-                  openPath: openPath,
-                ),
-              if (u != null && u.changes.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.fromLTRB(6, 6, 6, 0),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: AppColors.bubbleFill,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.bubbleBorder()),
-                  ),
-                  child: Row(
-                    children: [
-                      tool(
-                        Codicons.chevronRight,
-                        ui('查看更改'),
-                        () => tasks(context, c),
-                      ),
-                      Expanded(
-                        child: label(
-                          clientEnglish
-                              ? '${u.changes.length} ${u.changes.length == 1 ? "file" : "files"} changed'
-                              : '${u.changes.length} 个文件已更改',
-                        ),
-                      ),
-                      Flexible(
-                        flex: 4,
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  '+${u.changes.fold<int>(0, (n, f) => n + (f['added'] as int? ?? 0))}',
-                                  style: TextStyle(
-                                    color:
-                                        themeColors['chat.linesAddedForeground'],
-                                  ),
-                                ),
-                                gap,
-                                Text(
-                                  '−${u.changes.fold<int>(0, (n, f) => n + (f['removed'] as int? ?? 0))}',
-                                  style: TextStyle(
-                                    color:
-                                        themeColors['chat.linesRemovedForeground'],
-                                  ),
-                                ),
-                                gap,
-                                IdeButton(
-                                  label: ui('全部撤销'),
-                                  secondary: true,
-                                  onPressed: () => guard(() async {
-                                    if (await confirm(
-                                          context,
-                                          ui('撤销更改'),
-                                          ui('撤销此对话中的全部文件更改？'),
-                                          ui('撤销'),
-                                        ) &&
-                                        mounted) {
-                                      await c.act(LinkMethods.undo);
-                                    }
-                                  }),
-                                ),
-                                const SizedBox(width: 6),
-                                IdeButton(
-                                  label: ui('全部保留'),
+                            onQuote: (text) => change(
+                              '${input.text}> ${text.replaceAll('\n', '\n> ')}\n',
+                            ),
+                            after: (i) {
+                              if (feed.itemAt(i) case PlanItem(
+                                status: PlanStatus.awaiting,
+                              )) {
+                                return IdeButton(
+                                  secondary: false,
                                   onPressed: () =>
-                                      guard(() => c.act(LinkMethods.keep)),
+                                      guard(() => c.act(LinkMethods.startPlan)),
+                                  label: ui('开始执行计划'),
+                                );
+                              }
+                              return null;
+                            },
+                          )
+                        : n == 0
+                        ? Center(
+                            child: Text(
+                              c.session != null && u == null
+                                  ? ui('正在加载对话…')
+                                  : ui('开始新对话'),
+                              style: titleStyle,
+                            ),
+                          )
+                        : ListView.builder(
+                            reverse: true,
+                            padding: const EdgeInsets.symmetric(vertical: 18),
+                            itemCount: n + (c.earlier ? 1 : 0),
+                            itemBuilder: (_, i) {
+                              final index = n - 1 - i;
+                              if (index < 0) {
+                                return IdeButton(
+                                  secondary: true,
+                                  onPressed: () => guard(c.history),
+                                  label: ui('加载更早的消息'),
+                                );
+                              }
+
+                              final message = c.messages[keys[index]]!;
+                              return groupMessage(
+                                message,
+                                () => setState(() => ref = message.seq),
+                              );
+                            },
+                          ),
+                  ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: bounds.maxHeight * .55,
+                  ),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    key: ValueKey(question?['id']),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (question != null)
+                          RemoteInteractionPanel(
+                            controller: c,
+                            request: map(question),
+                            onError: (e) =>
+                                notices.notify(IdeSeverity.error, describe(e)),
+                          ),
+                        if (c.group != null ||
+                            c.bot != null && question == null)
+                          typingIndicator(),
+                        suggestions(),
+                        ChatProgress(feed: feed, stateKey: draft, update: u),
+                        if (widget.usage case final usage?)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight:
+                                    (MediaQuery.sizeOf(context).height * .33)
+                                        .clamp(100.0, 330.0),
+                              ),
+                              child: SingleChildScrollView(
+                                primary: false,
+                                child: ContextUsagePanel(
+                                  usage: usage,
+                                  compactAt: u?.context?['compactAt'] as int?,
+                                  stats: planUsage(u?.quota),
+                                  onClose: widget.onCloseContext,
+                                  onRefreshUsage: () =>
+                                      guard(() => c.act(LinkMethods.quota)),
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: ListenableBuilder(
-                  listenable: focus,
-                  builder: (_, child) => AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    decoration: BoxDecoration(
-                      color: AppColors.bubbleFill,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: focus.hasFocus
-                            ? Color.lerp(
-                                AppColors.bubbleBorder(),
-                                AppColors.accent,
-                                .18,
-                              )!
-                            : AppColors.bubbleBorder(),
-                      ),
-                    ),
-                    child: child,
-                  ),
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
-                        child: Focus(
-                          onKeyEvent: (_, e) {
-                            if (e.logicalKey == LogicalKeyboardKey.enter &&
-                                !HardwareKeyboard.instance.isShiftPressed &&
-                                input.value.composing.isCollapsed) {
-                              if (e is KeyDownEvent) send();
-                              return KeyEventResult.handled;
-                            }
-                            return KeyEventResult.ignored;
-                          },
-                          child: paste.field(
-                            TextField(
-                              contextMenuBuilder: paste.menu,
-                              readOnly: sending,
-                              autofocus: true,
-                              focusNode: focus,
-                              controller: input,
-                              onChanged: saveText,
-                              minLines: 2,
-                              scrollPadding: EdgeInsets.zero,
-                              maxLines: 7,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                height: 1.5,
-                                color: AppColors.textPrimary,
+                        if (empty && current != null)
+                          Row(
+                            children: [
+                              ComposerPicker(
+                                focusNode: focus,
+                                options: projects,
+                                selected: current,
+                                onSelected: (o) {
+                                  if (o.id != c.project) widget.onProject(o.id);
+                                },
                               ),
-                              decoration: InputDecoration(
-                                hintText: ui('规划、搜索、构建任何内容，@ 引用文件'),
-                                hintStyle: TextStyle(
-                                  color: AppColors.textFaint,
-                                ),
-                                isCollapsed: true,
-                                contentPadding: const EdgeInsets.only(
-                                  bottom: 8,
-                                ),
-                                border: InputBorder.none,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(6, 4, 8, 6),
-                        child: Row(
-                          children: [
-                            Expanded(child: RemoteChoices(c, focus)),
-                            tool(
-                              Codicons.attach,
-                              ui('添加附件'),
-                              sending ? null : () => guard(attach),
-                            ),
-                            if (c.project != null)
-                              tool(
-                                Codicons.mention,
-                                ui('引用项目文件'),
-                                () => files(context, c, mention: mention),
-                              ),
-                            if (c.group == null)
-                              ChatComposer.polishButton(
-                                busy: polishing != null,
-                                enabled: !sending,
-                                onTap: () => guard(polish),
-                              ),
-                            if (u?.live == true) ...[
-                              tool(
-                                Codicons.send,
-                                ui('排队发送'),
-                                sending ? null : send,
-                              ),
-                              tool(
-                                Codicons.debugContinue,
-                                ui('打断并立即发送'),
-                                () => send(true),
+                              const SizedBox(width: 4),
+                              IdeButton(
+                                label: ui('打开项目文件'),
+                                secondary: true,
+                                icon: Codicons.folderOpened,
+                                onPressed: widget.onFiles,
                               ),
                             ],
-                            const SizedBox(width: 5),
-                            ValueListenableBuilder(
-                              valueListenable: input,
-                              builder: (_, value, _) =>
-                                  ChatComposer.submitButton(
-                                    streaming: u?.live == true,
-                                    enabled:
-                                        !sending &&
-                                        (value.text.trim().isNotEmpty ||
-                                            images.isNotEmpty),
-                                    onSend: send,
-                                    onStop: () =>
-                                        guard(() => c.act(LinkMethods.stop)),
-                                  ),
+                          ),
+                        if (queue.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: QueuePanel(
+                              stateKey: draft,
+                              messages: queue,
+                              onMove: (key, index) => guard(
+                                () => c.act(LinkMethods.moveQueued, {
+                                  'id': key,
+                                  'index': index,
+                                }),
+                              ),
+                              onEdit: (key) =>
+                                  guard(() => editQueued(key, queue)),
+                              onSendNow: (key) => guard(
+                                () => c.act(LinkMethods.sendQueuedNow, {
+                                  'id': key,
+                                }),
+                              ),
+                              onRemove: (key) => guard(
+                                () => c.act(LinkMethods.cancelQueued, {
+                                  'id': key,
+                                }),
+                              ),
                             ),
-                          ],
-                        ),
-                      ),
-                    ],
+                          ),
+                        if (ref != null)
+                          ControlRow(
+                            title: label('↪ ${groupQuote(ref!)}'),
+                            trailing: tool(
+                              Codicons.close,
+                              ui('取消引用'),
+                              () => setState(() => ref = null),
+                            ),
+                          ),
+                        if (images.isNotEmpty)
+                          _imageAttachments(
+                            context,
+                            images,
+                            sending
+                                ? null
+                                : (image) => setState(() {
+                                    images.remove(image);
+                                    saveText(input.text);
+                                  }),
+                          ),
+                        if (u != null)
+                          _BackgroundTasks(
+                            feed: feed,
+                            stateKey: draft,
+                            openPath: openPath,
+                          ),
+                        if (u != null && u.changes.isNotEmpty)
+                          Container(
+                            margin: const EdgeInsets.fromLTRB(6, 6, 6, 0),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: AppColors.bubbleFill,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: AppColors.bubbleBorder(),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                tool(
+                                  Codicons.chevronRight,
+                                  ui('查看更改'),
+                                  () => tasks(context, c),
+                                ),
+                                Expanded(
+                                  child: label(
+                                    clientEnglish
+                                        ? '${u.changes.length} ${u.changes.length == 1 ? "file" : "files"} changed'
+                                        : '${u.changes.length} 个文件已更改',
+                                  ),
+                                ),
+                                Flexible(
+                                  flex: 4,
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            '+${u.changes.fold<int>(0, (n, f) => n + (f['added'] as int? ?? 0))}',
+                                            style: TextStyle(
+                                              color:
+                                                  themeColors['chat.linesAddedForeground'],
+                                            ),
+                                          ),
+                                          gap,
+                                          Text(
+                                            '−${u.changes.fold<int>(0, (n, f) => n + (f['removed'] as int? ?? 0))}',
+                                            style: TextStyle(
+                                              color:
+                                                  themeColors['chat.linesRemovedForeground'],
+                                            ),
+                                          ),
+                                          gap,
+                                          IdeButton(
+                                            label: ui('全部撤销'),
+                                            secondary: true,
+                                            onPressed: () => guard(() async {
+                                              if (await confirm(
+                                                    context,
+                                                    ui('撤销更改'),
+                                                    ui('撤销此对话中的全部文件更改？'),
+                                                    ui('撤销'),
+                                                  ) &&
+                                                  mounted) {
+                                                await c.act(LinkMethods.undo);
+                                              }
+                                            }),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          IdeButton(
+                                            label: ui('全部保留'),
+                                            onPressed: () => guard(
+                                              () => c.act(LinkMethods.keep),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              if (empty) const Spacer(),
-            ],
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: ListenableBuilder(
+                    listenable: focus,
+                    builder: (_, child) => AnimatedContainer(
+                      duration: const Duration(milliseconds: 150),
+                      decoration: BoxDecoration(
+                        color: AppColors.bubbleFill,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: focus.hasFocus
+                              ? Color.lerp(
+                                  AppColors.bubbleBorder(),
+                                  AppColors.accent,
+                                  .18,
+                                )!
+                              : AppColors.bubbleBorder(),
+                        ),
+                      ),
+                      child: child,
+                    ),
+                    child: Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+                          child: Focus(
+                            onKeyEvent: (_, e) {
+                              if (e.logicalKey == LogicalKeyboardKey.enter &&
+                                  !HardwareKeyboard.instance.isShiftPressed &&
+                                  input.value.composing.isCollapsed) {
+                                if (e is KeyDownEvent) send();
+                                return KeyEventResult.handled;
+                              }
+                              return KeyEventResult.ignored;
+                            },
+                            child: paste.field(
+                              TextField(
+                                contextMenuBuilder: paste.menu,
+                                readOnly: sending,
+                                autofocus: true,
+                                focusNode: focus,
+                                controller: input,
+                                onChanged: saveText,
+                                minLines: 2,
+                                scrollPadding: EdgeInsets.zero,
+                                maxLines: ((bounds.maxHeight * .45 - 62) / 21)
+                                    .floor()
+                                    .clamp(2, 7),
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.5,
+                                  leadingDistribution:
+                                      TextLeadingDistribution.even,
+                                  color: AppColors.textPrimary,
+                                ),
+                                decoration: InputDecoration(
+                                  hintText: ui('规划、搜索、构建任何内容，@ 引用文件'),
+                                  hintStyle: TextStyle(
+                                    color: AppColors.textFaint,
+                                  ),
+                                  isCollapsed: true,
+                                  contentPadding: const EdgeInsets.only(
+                                    bottom: 8,
+                                  ),
+                                  border: InputBorder.none,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(6, 4, 8, 6),
+                          child: Row(
+                            children: [
+                              Expanded(child: RemoteChoices(c, focus)),
+                              tool(
+                                Codicons.attach,
+                                ui('添加附件'),
+                                sending ? null : () => guard(attach),
+                              ),
+                              if (c.project != null)
+                                tool(
+                                  Codicons.mention,
+                                  ui('引用项目文件'),
+                                  () => files(context, c, mention: mention),
+                                ),
+                              if (c.group == null)
+                                ChatComposer.polishButton(
+                                  busy: polishing != null,
+                                  enabled: !sending,
+                                  onTap: () => guard(polish),
+                                ),
+                              if (u?.live == true) ...[
+                                tool(
+                                  Codicons.send,
+                                  ui('排队发送'),
+                                  sending ? null : send,
+                                ),
+                                tool(
+                                  Codicons.debugContinue,
+                                  ui('打断并立即发送'),
+                                  () => send(true),
+                                ),
+                              ],
+                              const SizedBox(width: 5),
+                              ValueListenableBuilder(
+                                valueListenable: input,
+                                builder: (_, value, _) =>
+                                    ChatComposer.submitButton(
+                                      streaming: u?.live == true,
+                                      enabled:
+                                          !sending &&
+                                          (value.text.trim().isNotEmpty ||
+                                              images.isNotEmpty),
+                                      onSend: send,
+                                      onStop: () =>
+                                          guard(() => c.act(LinkMethods.stop)),
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (empty) const Spacer(),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
-
-  Widget photo(String bytes) => ConstrainedBox(
-    constraints: const BoxConstraints(maxHeight: 250),
-    child: Image.memory(
-      base64Decode(bytes),
-      errorBuilder: (_, _, _) => const Icon(Codicons.fileMedia),
-    ),
-  );
 }
 
 /// Keep unchanged chat items identical so the desktop renderer can reuse
@@ -1216,11 +1169,12 @@ class RemoteFeed extends ChangeNotifier implements PagedChatFeed {
         ChatCodec.decode(raw) ?? NoticeItem(NoticeKind.info, ui('未识别的消息'));
     if (c.bot == null) return item;
     if (item is AssistantTextItem) return _BotReply.parse(item);
-    if (item is UserMessageItem &&
-        item.text.contains('<${ChatCodec.botEventTag}>') &&
-        ChatCodec.botEvent(item) == null) {
+    if (item is UserMessageItem && ChatCodec.botEvent(item) == null) {
+      final text = _withoutBotNotes(item.text);
+      final sticker = item.images.isNotEmpty && ChatCodec.sticker(text) != null;
+      if (!sticker && text == item.text) return item;
       return UserMessageItem(
-        text: ChatCodec.withoutBotEvents(item.text),
+        text: sticker ? '' : text,
         queued: item.queued,
         images: item.images,
         worked: item.worked,
@@ -1238,8 +1192,14 @@ class RemoteFeed extends ChangeNotifier implements PagedChatFeed {
   List<ChatItem> _source = const [];
   List<ChatItem> decoded = const [];
   bool live = false;
+  bool _earlier = false;
   void sync() {
-    if (identical(wire, c.items) && live == (c.update?.live ?? false)) return;
+    if (identical(wire, c.items) &&
+        live == (c.update?.live ?? false) &&
+        _earlier == c.earlier) {
+      return;
+    }
+    _earlier = c.earlier;
     final next = c.items;
     _source = [
       for (final (i, raw) in next.indexed)
@@ -1248,7 +1208,9 @@ class RemoteFeed extends ChangeNotifier implements PagedChatFeed {
         else
           _decode(raw),
     ];
-    decoded = c.bot == null ? _source : _privateBotItems(_source);
+    decoded = c.bot == null
+        ? _source
+        : _privateBotItems(_source, earlier: _earlier);
     wire = next;
     live = c.update?.live ?? false;
     _completeLastTurn();
@@ -1287,175 +1249,6 @@ class RemoteFeed extends ChangeNotifier implements PagedChatFeed {
       return null;
     }
     return () => guard(() => c.act(LinkMethods.stopTask, {'agent': id}));
-  }
-}
-
-Widget diffLines(List lines) => SelectableText.rich(
-  TextSpan(
-    children: [
-      for (final line in lines)
-        TextSpan(
-          text: '${line[1] ?? ''} ${['+', '−', ' '][line[0]]} ${line[2]}\n',
-          style: TextStyle(
-            color: line[0] == 0
-                ? themeColors['chat.linesAddedForeground']
-                : line[0] == 1
-                ? themeColors['chat.linesRemovedForeground']
-                : null,
-          ),
-        ),
-    ],
-  ),
-  style: mono,
-  contextMenuBuilder: ideInputMenu,
-);
-
-Future<void> answer(BuildContext ctx, Controller c, Json q) async {
-  final selection = c.selection;
-  final approval = q['t'] == 'approval';
-  final questions = q['questions'] as List? ?? [];
-  final picks = [for (final _ in questions) <String>{}];
-  final extra = [for (final _ in questions) ''];
-  final preview = map(q['preview']);
-  String message = '';
-  final result = await showIdeModal<Json>(
-    ctx,
-    builder: (x) => StatefulBuilder(
-      builder: (_, set) => IdeModal(
-        maxWidth: 610,
-        title: q['title'] ?? ui('等待处理'),
-        actions: [
-          IdeButton(
-            secondary: true,
-            onPressed: () => Navigator.pop(x),
-            label: ui('稍后'),
-          ),
-          if (approval)
-            for (final e in {
-              'deny': ui('拒绝'),
-              if (q['always'] != null) 'allowAlways': q['always'],
-              'allowOnce': ui('允许一次'),
-            }.entries)
-              IdeButton(
-                secondary: true,
-                onPressed: () => Navigator.pop(x, <String, dynamic>{
-                  't': 'approval',
-                  'decision': e.key,
-                  if (e.key == 'deny') 'message': message,
-                }),
-                label: e.value,
-              )
-          else ...[
-            IdeButton(
-              secondary: true,
-              onPressed: () => Navigator.pop(x, <String, dynamic>{
-                't': 'question',
-                'skipped': true,
-              }),
-              label: ui('跳过'),
-            ),
-            IdeButton(
-              secondary: false,
-              onPressed: () => Navigator.pop(x, <String, dynamic>{
-                't': 'question',
-                'picks': [
-                  for (final (i, p) in picks.indexed)
-                    [...p, if (extra[i].isNotEmpty) extra[i]],
-                ],
-              }),
-              label: ui('提交'),
-            ),
-          ],
-        ],
-        child: SizedBox(
-          width: 560,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (approval) ...[
-                  SelectableText(
-                    "${q['tool']}  ${q['reason'] ?? ''}",
-                    contextMenuBuilder: ideInputMenu,
-                  ),
-                  gap,
-                  if (preview['description'] case final String description
-                      when description.trim().isNotEmpty) ...[
-                    SelectableText(
-                      description,
-                      contextMenuBuilder: ideInputMenu,
-                    ),
-                    const SizedBox(height: 6),
-                  ],
-                  if (preview['lines'] != null) ...[
-                    SelectableText(
-                      preview['path'],
-                      contextMenuBuilder: ideInputMenu,
-                    ),
-                    diffLines(preview['lines']),
-                  ] else
-                    SelectableText(
-                      preview['command'] ?? preview['text'] ?? '',
-                      contextMenuBuilder: ideInputMenu,
-                      style: mono,
-                    ),
-                  gap,
-                  Field(
-                    placeholder: ui('拒绝时的反馈（可选）'),
-                    onChanged: (s) => message = s,
-                  ),
-                ] else
-                  for (final (i, v) in questions.indexed) ...[
-                    if (v['header'] case final String header
-                        when header.trim().isNotEmpty && header != v['prompt'])
-                      Text(header, style: small),
-                    Text(
-                      v['prompt'],
-                      style: SettingsText.label.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    for (final o in v['options'])
-                      checkRow(
-                        title: Text(o['label']),
-                        subtitle: o['description'] == null
-                            ? null
-                            : Text(o['description']),
-                        value: picks[i].contains(o['label']),
-                        onChanged: (b) => set(() {
-                          if (v['multiple'] != true) {
-                            picks[i].clear();
-                            extra[i] = '';
-                          }
-                          if (b == true) {
-                            picks[i].add(o['label']);
-                          } else {
-                            picks[i].remove(o['label']);
-                          }
-                        }),
-                      ),
-                    if (v['other'] != null)
-                      Field(
-                        key: ValueKey('$i-${picks[i].isEmpty}'),
-                        placeholder: ui('其他答案'),
-                        onChanged: (s) => set(() {
-                          if (v['multiple'] != true) picks[i].clear();
-                          extra[i] = s;
-                        }),
-                      ),
-                    gap,
-                  ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-  if (result != null &&
-      c.selection == selection &&
-      q['id'] == c.update?.interaction?['id']) {
-    await c.act(LinkMethods.answer, {'request': q['id'], 'answer': result});
   }
 }
 

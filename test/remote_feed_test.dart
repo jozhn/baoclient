@@ -105,6 +105,106 @@ void main() {
     c.dispose();
   });
 
+  test(
+    'a phone sticker keeps its picture and hides only the transport marker',
+    () {
+      final c = _Host()
+        ..earlier = false
+        ..bot = 'b'
+        ..items = [
+          {
+            't': 'user',
+            'text': '[Sticker: hi] [Image #2]',
+            'images': [
+              {'data': 'AA==', 'type': 'image/png', 'n': 2},
+            ],
+          },
+          {'t': 'user', 'text': '[Sticker: hi]'},
+        ];
+      final feed = RemoteFeed(c)..sync();
+      final sticker = feed.itemAt(0) as UserMessageItem;
+      expect(sticker.text, isEmpty);
+      expect(sticker.images.single.number, 2);
+      expect((feed.itemAt(1) as UserMessageItem).text, '[Sticker: hi]');
+      feed.dispose();
+      c.dispose();
+    },
+  );
+
+  test('bot Markdown survives voice cues and private notes stay hidden', () {
+    const markdown =
+        '[file](notes.md) ![picture](received/photo.png)\n\n'
+        '```dart\n    print(1);\n```';
+    final c = _Host()
+      ..earlier = false
+      ..bot = 'b'
+      ..items = [
+        {'t': 'user', 'text': 'hi <system-reminder>hidden</system-reminder>'},
+        {
+          't': 'text',
+          'text':
+              '<system-reminder><bot_say>secret</bot_say>'
+              '<bot_suggest>hidden</bot_suggest></system-reminder>'
+              '<bot_say>[laughs] $markdown</bot_say>'
+              '<bot_narrate>[whispers] *quiet*</bot_narrate>'
+              '<bot_show_chat>session</bot_show_chat>'
+              '<bot_suggest>next</bot_suggest><bot_say>unfinished',
+        },
+        {'t': 'user', 'text': 'ok <bao-event>unfinished'},
+      ];
+    final feed = RemoteFeed(c)..sync();
+    expect((feed.itemAt(0) as UserMessageItem).text, 'hi');
+    final reply = feed.itemAt(1) as AssistantTextItem;
+    expect(reply.text, '$markdown\n\n*quiet*\n\nsession');
+    expect(reply.suggestions, ['next']);
+    expect((feed.itemAt(2) as UserMessageItem).text, 'ok');
+    feed.dispose();
+    c.dispose();
+  });
+
+  test('bot pages hide ambiguous replies and separate image destinations', () {
+    const pictures = [
+      {'type': 'image/png', 'data': 'AA=='},
+    ];
+    final c = _Host()
+      ..bot = 'b'
+      ..items = [
+        {'t': 'text', 'text': '<bot_say>unknown turn</bot_say>'},
+        {'t': 'tool', 'tool': 'bot_send', 'sent': '', 'images': pictures},
+        {'t': 'user', 'text': 'show me'},
+        {
+          't': 'tool',
+          'tool': 'bot_send',
+          'images': pictures,
+          'target': 'group',
+        },
+        {'t': 'tool', 'kind': 'image', 'images': pictures},
+        {
+          't': 'tool',
+          'tool': 'bot_send_image',
+          'url': 'https://example.com/photo',
+        },
+      ];
+    final feed = RemoteFeed(c)..sync();
+    expect(feed.itemCount, c.items.length);
+    for (final index in [0, 3]) {
+      expect((feed.itemAt(index) as AssistantTextItem).text, isEmpty);
+    }
+    for (final index in [1, 4, 5]) {
+      expect((feed.itemAt(index) as AssistantTextItem).text, isNotEmpty);
+    }
+    c.earlier = false;
+    c.items = [
+      {'t': 'user', 'text': 'earlier private prompt'},
+      ...c.items,
+    ];
+    feed.sync();
+    expect((feed.itemAt(1) as AssistantTextItem).text, 'unknown turn');
+    expect(feed.itemCount, c.items.length);
+    feed.dispose();
+    c.dispose();
+  });
+
   for (final page in [null, 2]) {
     testWidgets('prefetch ends at prompt page $page or at the safety limit', (
       tester,

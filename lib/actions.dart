@@ -56,11 +56,11 @@ Widget menu(
   ),
 );
 
+String? _projectRoot(Controller c) =>
+    c.state?.projects.where((p) => p.id == c.project).firstOrNull?.path;
+
 ({String? absolute, String relative}) _filePaths(Controller c, String path) {
-  final root = c.state?.projects
-      .where((p) => p.id == c.project)
-      .firstOrNull
-      ?.path;
+  final root = _projectRoot(c);
   if (root != null && root.isNotEmpty) {
     final host = root.startsWith('/') ? paths.posix : paths.windows;
     if (host.isAbsolute(root)) {
@@ -337,12 +337,17 @@ Future<void> files(
 
 Future<void> download(Controller c, String path) async {
   final peer = c.peer;
-  final project = c.project;
+  final selection = c.selection;
   final name = paths.windows.basename(path);
   final target = await getSaveLocation(suggestedName: name);
-  if (target == null || c.project != project || c.peer != peer) return;
+  if (target == null ||
+      c.selection != selection ||
+      !c.online ||
+      c.peer != peer) {
+    return;
+  }
   final response = await peer.fetch(LinkMethods.download, {
-    'project': project,
+    if (c.bot != null) 'bot': c.bot else 'project': c.project,
     'path': path,
     'pieces': true,
   });
@@ -386,7 +391,13 @@ Future<Json> _readPreview(Controller c, String path) async {
   return data;
 }
 
-Future<void> preview(BuildContext context, Controller c, String path) async {
+Future<void> preview(
+  BuildContext context,
+  Controller c,
+  String path, {
+  FileLineRange? range,
+  bool? diff,
+}) async {
   final selection = c.selection, project = c.project;
   var revision = 0;
   await panel(
@@ -405,7 +416,8 @@ Future<void> preview(BuildContext context, Controller c, String path) async {
               c,
               path,
               key: ValueKey(revision),
-              diff: true,
+              diff: diff ?? !isMarkdownPath(path),
+              range: range,
               onClose: () => Navigator.pop(x),
               onRefresh: () => set(() => revision++),
             ),
@@ -456,7 +468,7 @@ Future<void> tasks(
             if (!x.mounted || c.selection != key) return;
             switch (action) {
               case 'open':
-                await preview(x, c, path);
+                await preview(x, c, path, diff: true);
               case 'undo' || 'keep':
                 await apply(action == 'undo', path);
             }
@@ -491,7 +503,8 @@ Future<void> tasks(
               ControlRow(
                 title: label(f['path'] as String),
                 subtitle: Text('+${f['added']}  −${f['removed']}'),
-                onTap: () => guard(() => preview(x, c, f['path'] as String)),
+                onTap: () =>
+                    guard(() => preview(x, c, f['path'] as String, diff: true)),
                 onContextMenu: (position) => showIdeMenu(
                   x,
                   position: position,

@@ -6,9 +6,11 @@ import 'package:image/image.dart' as img;
 import 'package:bao_link/bao_link.dart';
 import 'package:baoclient/client.dart';
 import 'package:baoclient/main.dart';
+import 'package:baocode/chat/side_panel/file_link.dart' show FileLineRange;
 import 'package:baocode/ide/ide_code_diff.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
 import 'package:baocode/ide/ide_menu.dart';
+import 'package:baocode/ide/markdown/markdown_preview.dart';
 import 'package:baocode/theme/ui_zoom.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/theme/codicons.dart';
@@ -48,6 +50,7 @@ class _Files extends Controller {
   final _DownloadPeer peer = _DownloadPeer();
   _Files() : super(LinkStore(File('unused'), LinkIdentity.generate())) {
     device = 'desktop';
+    online = true;
     project = 'p';
     session = 's';
     state = LinkState.fromJson({
@@ -63,6 +66,8 @@ class _Files extends Controller {
     });
   }
   final requests = <(String, Json)>[];
+  String markdown =
+      '# Title\n\nA **bold** line.\n\n| A | B |\n|---|---|\n| 1 | 2 |';
   bool truncated = false;
   bool oldHost = false;
   bool indexFails = false;
@@ -108,6 +113,13 @@ class _Files extends Controller {
       LinkMethods.read when params['path'] == 'build/Release/Demo.exe' => {
         'binary': true,
       },
+      LinkMethods.image => {
+        'data': base64Encode(img.encodePng(img.Image(width: 12, height: 10))),
+      },
+      LinkMethods.read when isMarkdownPath(params['path'] as String) => {
+        'text': markdown,
+        if (params['path'] == 'README.md') 'original': '# Old',
+      },
       LinkMethods.read => {'original': 'class Old {}', 'text': 'class Demo {}'},
       _ => {},
     };
@@ -119,6 +131,8 @@ void main() {
     WidgetTester tester,
     _Files c, {
     String? initialFile,
+    FileLineRange? range,
+    bool changes = false,
   }) async {
     addTearDown(c.dispose);
     await tester.pumpWidget(
@@ -130,7 +144,8 @@ void main() {
           body: RemotePanel(
             c,
             initialFile: initialFile,
-            changes: false,
+            initialRange: range,
+            changes: changes,
             onClose: () {},
           ),
         ),
@@ -138,6 +153,180 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('opening a file from chat reveals its source column', (
+    tester,
+  ) async {
+    await showTree(
+      tester,
+      _Files(),
+      initialFile: 'lib/app.dart',
+      range: const FileLineRange(1, 1, 7),
+    );
+    final editor = tester.widget<IdeCodeEditor>(find.byType(IdeCodeEditor));
+    expect(editor.controller.value.selection.baseOffset, 6);
+    expect(find.text('预览'), findsNothing);
+    expect(find.text('源码'), findsNothing);
+  });
+
+  testWidgets(
+    'Markdown preview and source share the read-only document and line target',
+    (tester) async {
+      final c = _Files();
+      await showTree(
+        tester,
+        c,
+        initialFile: 'docs/report.MARKDOWN',
+        range: const FileLineRange(3, 4, 3),
+      );
+      final rendered = tester.widget<IdeMarkdownPreview>(
+        find.byType(IdeMarkdownPreview),
+      );
+      expect(rendered.readOnly, isTrue);
+      expect(rendered.model.text, c.markdown);
+      expect(rendered.initialRange, (3, 4));
+      expect(find.byType(IdeCodeEditor), findsNothing);
+      await tester.tap(find.text('源码'));
+      await tester.pumpAndSettle();
+      final editor = tester.widget<IdeCodeEditor>(find.byType(IdeCodeEditor));
+      expect(editor.readOnly, isTrue);
+      expect(editor.controller.document, same(rendered.model));
+      expect(
+        editor.controller.value.selection.baseOffset,
+        c.markdown.indexOf('**bold'),
+      );
+      await tester.tap(find.text('预览'));
+      await tester.pumpAndSettle();
+      expect(find.byType(IdeMarkdownPreview), findsOneWidget);
+      expect(c.requests.where((r) => r.$1 == LinkMethods.read), hasLength(1));
+      c.markdown = '# Updated';
+      await tester.tap(find.byIcon(Codicons.refresh).last);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<IdeMarkdownPreview>(find.byType(IdeMarkdownPreview))
+            .model
+            .text,
+        c.markdown,
+      );
+    },
+  );
+
+  testWidgets(
+    'Markdown changes can preview the updated file and return to the diff',
+    (tester) async {
+      final c = _Files();
+      await showTree(tester, c);
+      final result = preview(
+        tester.element(find.byType(RemotePanel)),
+        c,
+        'README.md',
+        diff: true,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<IdeCodeDiff>(find.byType(IdeCodeDiff)).original,
+        '# Old',
+      );
+      await tester.tap(find.text('预览'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<IdeMarkdownPreview>(find.byType(IdeMarkdownPreview))
+            .model
+            .text,
+        c.markdown,
+      );
+      await tester.tap(find.text('变更').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(IdeCodeDiff), findsOneWidget);
+      await tester.tap(find.byIcon(Codicons.diff));
+      await tester.pumpAndSettle();
+      expect(find.byType(IdeCodeEditor), findsOneWidget);
+      expect(c.requests.where((r) => r.$1 == LinkMethods.read), hasLength(1));
+      Navigator.pop(tester.element(find.byType(IdeCodeEditor)));
+      await tester.pumpAndSettle();
+      await result;
+    },
+  );
+
+  for (final root in ['/demo', r'D:\demo']) {
+    testWidgets('Markdown links and images stay in the remote project $root', (
+      tester,
+    ) async {
+      final c = _Files()
+        ..state = LinkState.fromJson({
+          'projects': [
+            {'name': 'demo', 'id': 'p', 'path': root},
+          ],
+        })
+        ..markdown = '''
+![relative](media/plot%201.png)
+
+![outside](../../secret.png)
+
+![web](https://example.org/image.png)
+
+![local](file:///demo/private.png)
+
+[code](../lib/app.dart#L1C7)
+''';
+      await showTree(tester, c, initialFile: 'docs/report.md');
+      final md = tester.widget<IdeMarkdownPreview>(
+        find.byType(IdeMarkdownPreview),
+      );
+      expect(
+        c.requests.where((r) => r.$1 == LinkMethods.image).map((r) => r.$2),
+        [
+          {'project': 'p', 'path': 'docs/media/plot 1.png'},
+        ],
+      );
+      expect(
+        find.byWidgetPredicate((w) => w is Image && w.image is NetworkImage),
+        findsNothing,
+      );
+      expect(
+        find.byWidgetPredicate((w) => w is Image && w.image is MemoryImage),
+        findsOneWidget,
+      );
+      final host = md.pathContext!;
+      expect(md.path, host.join(root, 'docs', 'report.md'));
+      md.onOpenFile!(host.join(host.dirname(root), 'other.txt'), null);
+      expect(c.requests.where((r) => r.$1 == LinkMethods.read), hasLength(1));
+      final link = resolveMarkdownLink(
+        '../lib/app.dart#L1C7',
+        md.path,
+        host,
+      ) as MarkdownFileLink;
+      md.onOpenFile!(link.path, link.fragment);
+      await tester.pumpAndSettle();
+      final editor = tester.widget<IdeCodeEditor>(find.byType(IdeCodeEditor));
+      expect(editor.path, 'lib/app.dart');
+      expect(editor.controller.value.selection.baseOffset, 6);
+      expect(c.requests.last.$2, {'project': 'p', 'path': 'lib/app.dart'});
+      Navigator.pop(tester.element(find.byType(IdeCodeEditor)));
+      await tester.pumpAndSettle();
+      c.session = 'other';
+      await expectLater(
+        md.readBytes(host.join(root, 'stale.png')),
+        throwsFormatException,
+      );
+      expect(c.requests.where((r) => r.$1 == LinkMethods.image), hasLength(1));
+    });
+  }
+
+  testWidgets('an edit tool opens the changed file at the requested line', (
+    tester,
+  ) async {
+    await showTree(
+      tester,
+      _Files(),
+      initialFile: 'lib/app.dart',
+      range: const FileLineRange(1),
+      changes: true,
+    );
+    expect(tester.widget<IdeCodeDiff>(find.byType(IdeCodeDiff)).line, 1);
+  });
 
   Finder dimmed(String path) => find.descendant(
     of: find.byKey(ValueKey(path)),
@@ -409,6 +598,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.tap(find.text('README.md'));
+      await tester.pumpAndSettle();
+      expect(find.byType(IdeMarkdownPreview), findsOneWidget);
+      await tester.tap(find.text('Source'));
       await tester.pumpAndSettle();
       expect(find.byType(IdeCodeEditor), findsOneWidget);
       await tester.tap(find.byIcon(Codicons.layoutSidebarLeft));

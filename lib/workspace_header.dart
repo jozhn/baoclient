@@ -101,6 +101,7 @@ extension _WorkspaceHeader on _WorkbenchState {
                     c,
                     key: ValueKey((c.selection, previewRevision)),
                     initialFile: previewPath,
+                    initialRange: previewRange,
                     changes: panelName == '变更',
                     onClose: closeDock,
                   ),

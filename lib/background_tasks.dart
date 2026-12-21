@@ -35,12 +35,31 @@ class _BackgroundTasks extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final host = SessionLinks.of(context);
+    if (host is! LinkedChats) return _strip(context, const [], null);
+    return ValueListenableBuilder(
+      valueListenable: host.handedFrom(feed),
+      builder: (context, handed, _) => _strip(context, handed, host),
+    );
+  }
+
+  Widget _strip(
+    BuildContext context,
+    List<HandedConversation> handed,
+    SessionLinkHost? host,
+  ) {
     final c = feed.c;
+    final update = c.update;
+    if (update == null || c.selection != feed._selection) {
+      return const SizedBox.shrink();
+    }
     final running = {
-      for (final t in c.update!.tasks)
+      for (final t in update.tasks)
         if (t.status == 'running') t.id: t,
     };
-    if (running.isEmpty) return const SizedBox.shrink();
+    if (running.isEmpty && !ActivityStrip.showsHanded(handed)) {
+      return const SizedBox.shrink();
+    }
     final tasks = [
       for (final t in running.values)
         KernelTask(
@@ -66,6 +85,8 @@ class _BackgroundTasks extends StatelessWidget {
       child: ActivityStrip(
         stateKey: stateKey,
         tasks: tasks,
+        handed: handed,
+        onOpenHanded: (chat) => host?.open(chat.id),
         changes: const [],
         onKeep: () {},
         detailOf: (task) => switch (agents[task.id]) {

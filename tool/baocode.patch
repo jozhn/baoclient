@@ -24,26 +24,41 @@ diff --git a/lib/chat/side_panel/file_link_menu.dart b/lib/chat/side_panel/file_
 diff --git a/lib/chat/widgets/markdown_view.dart b/lib/chat/widgets/markdown_view.dart
 --- a/lib/chat/widgets/markdown_view.dart
 +++ b/lib/chat/widgets/markdown_view.dart
-@@ -35,3 +35,18 @@
+@@ -35,3 +35,20 @@
 +/// A client can handle file references without enabling local file access.
 +class MarkdownFileLinks extends InheritedWidget {
 +  const MarkdownFileLinks({
 +    super.key,
 +    required this.recognize,
++    required this.image,
 +    required super.child,
 +  });
 +
 +  final FileLinkMenu? Function(String text, {required bool code}) recognize;
++  final Widget? Function(String src, String alt, List<String> gallery) image;
 +
 +  @override
 +  bool updateShouldNotify(MarkdownFileLinks oldWidget) =>
-+      recognize != oldWidget.recognize;
++      recognize != oldWidget.recognize || image != oldWidget.image;
 +}
 +
  /// GitHub-flavored markdown as plain widgets (so a surrounding
  /// `SelectionArea` selects and copies it): headings, paragraphs, lists
  /// (and task lists), code blocks, quotes, tables, rules, and inline
-@@ -327,5 +342,31 @@
+@@ -282,7 +299,10 @@
+     final files = FileOpenScope.maybeOf(context);
+-    if (files != null) {
++    final remote = context.dependOnInheritedWidgetOfExactType<MarkdownFileLinks>();
++    if (remote != null || files != null) {
+       for (final segment in _segments) {
+         for (final src in _imageSources(segment.nodes)) {
+-          if (markdownImagePath(src, files) case final path?) {
++          if (remote != null) {
++            _gallery.add(src);
++          } else if (markdownImagePath(src, files!) case final path?) {
+             _gallery.add(path);
+           }
+@@ -327,5 +347,33 @@
      final style = widget.style;
      final baseStyle = MarkdownView.baseStyle;
 +    final links = context.dependOnInheritedWidgetOfExactType<MarkdownFileLinks>();
@@ -69,12 +84,107 @@ diff --git a/lib/chat/widgets/markdown_view.dart b/lib/chat/widgets/markdown_vie
 +          code: (text) => file(text, true),
 +          linkIcon: (href) => icon(href, false),
 +          codeIcon: (text) => icon(text, true),
++          image: (src, alt, title, {width, height}) =>
++              links.image(src, alt, _gallery) ?? _imageLink(src, alt),
 +        ),
 +      );
 +    }
      // In a chat whose files open (see FileOpenScope): links to them, and
      // inline code naming one once it is known to be there.
      final files = FileOpenScope.maybeOf(context);
+diff --git a/lib/link/chat_codec.dart b/lib/link/chat_codec.dart
+--- a/lib/link/chat_codec.dart
++++ b/lib/link/chat_codec.dart
+@@ -495,4 +495,10 @@
+         images: _decodeImages(json['images']),
+         input: switch ((json['making'], json['browse'])) {
++          _ when isSessionTool(optional('tool')) => {
++            if (json['sessions'] case final List ids)
++              'sessions': ids.whereType<String>().toList(),
++            if (json['handed'] case final String text)
++              'text': text,
++          },
+           _ when json['todos'] is List => {
+             'todos': [
+diff --git a/lib/chat/session_links.dart b/lib/chat/session_links.dart
+--- a/lib/chat/session_links.dart
++++ b/lib/chat/session_links.dart
+@@ -87,3 +87,4 @@
+ List<String> sessionIdsOf(ToolCallItem item) => [
+-  if (item.tool == 'session_new') ?_started.firstMatch(item.output ?? '')?[1],
++  if (item.tool == 'session_new' && item.input['sessions'] == null)
++    ?_started.firstMatch(item.output ?? '')?[1],
+   if (item.input['session'] case final String id when id.isNotEmpty) id,
+diff --git a/lib/chat/side_panel/file_preview.dart b/lib/chat/side_panel/file_preview.dart
+--- a/lib/chat/side_panel/file_preview.dart
++++ b/lib/chat/side_panel/file_preview.dart
+@@ -860,3 +860,3 @@
+             if (_isMarkdown && _markdown != null)
+-              _TextButton(
++              FilePreviewTextButton(
+                 label: _source
+@@ -1786,5 +1786,5 @@
+ /// Source or Preview toggle).
+-class _TextButton extends StatelessWidget {
+-  const _TextButton({required this.label, required this.onPressed});
+-
++class FilePreviewTextButton extends StatelessWidget {
++  const FilePreviewTextButton({super.key, required this.label, required this.onPressed});
++
+   final String label;
+diff --git a/lib/ide/markdown/markdown_links.dart b/lib/ide/markdown/markdown_links.dart
+--- a/lib/ide/markdown/markdown_links.dart
++++ b/lib/ide/markdown/markdown_links.dart
+@@ -60,6 +60,2 @@
+     }
+-    if (scheme == 'file' && uri!.path.isNotEmpty) {
+-      final path = uri.toFilePath(windows: context.style == p.Style.windows);
+-      return MarkdownFileLink(path, uri.hasFragment ? uri.fragment : null);
+-    }
+     return null;
+@@ -91,7 +87,4 @@
+   return switch (target) {
+-    MarkdownExternalLink(:final uri) when uri.scheme.startsWith('http') => (
+-      url: uri,
+-      path: null,
+-    ),
++    // Remote documents must never trigger requests from the viewer's network.
+     MarkdownFileLink(:final path) => (url: null, path: path),
+     _ => null,
+diff --git a/lib/chat/side_panel/file_open.dart b/lib/chat/side_panel/file_open.dart
+--- a/lib/chat/side_panel/file_open.dart
++++ b/lib/chat/side_panel/file_open.dart
+@@ -283,4 +283,6 @@
+     required this.onOpen,
+     required this.existence,
++    this.remotePath,
++    this.onSaveAs,
+     this.folders,
+     this.paths,
+@@ -338,4 +340,6 @@
+   final ValueChanged<FileOpenRequest> onOpen;
+   final FileExistence existence;
++  final String? Function(String)? remotePath;
++  final ValueChanged<String>? onSaveAs;
+-
++
+   /// Which folders exist (see [FileLinkTarget.folderExists]); none: a
+@@ -377,3 +381,4 @@
+   String? resolve(String path) {
++    if (remotePath case final resolveRemote?) return resolveRemote(path);
+     final candidates = _candidates(path);
+     if (candidates.length < 2) return candidates.firstOrNull;
+@@ -665,3 +670,4 @@
+   bool showText(String text, {required String name}) {
++    if (remotePath != null) return false;
+     final path = ShownFiles.text(text, name: name);
+     if (path == null) return false;
+@@ -738,4 +744,5 @@
+       local: local,
+       onOpen: open,
++      onSaveAs: onSaveAs == null ? null : () => onSaveAs!(path),
+       inPanel: inPanel,
+       onOpenInIde: switch (onOpenInIde) {
 diff --git a/lib/chat/chat_feed.dart b/lib/chat/chat_feed.dart
 --- a/lib/chat/chat_feed.dart
 +++ b/lib/chat/chat_feed.dart
@@ -517,6 +627,30 @@ index fae22d5..eaea503 100644
    const ChatComposer({
      super.key,
      required this.session,
+diff --git a/lib/chat/panels/queue_panel.dart b/lib/chat/panels/queue_panel.dart
+--- a/lib/chat/panels/queue_panel.dart
++++ b/lib/chat/panels/queue_panel.dart
+@@ -129,10 +129,14 @@
+                   const SizedBox(width: 6),
+-                  Text(
+-                    l10n.queuedMessages(messages.length),
+-                    style: TextStyle(
+-                      color: AppColors.textMuted,
+-                      fontSize: 12,
+-                      fontWeight: FontWeight.w500,
++                  Flexible(
++                    child: Text(
++                      l10n.queuedMessages(messages.length),
++                      maxLines: 1,
++                      overflow: TextOverflow.ellipsis,
++                      style: TextStyle(
++                        color: AppColors.textMuted,
++                        fontSize: 12,
++                        fontWeight: FontWeight.w500,
++                      ),
+                     ),
+                   ),
+                 ],
 diff --git a/lib/chat/panels/context_usage_panel.dart b/lib/chat/panels/context_usage_panel.dart
 index b85f14d..a617e1b 100644
 --- a/lib/chat/panels/context_usage_panel.dart
@@ -586,50 +720,66 @@ index b85f14d..a617e1b 100644
            ),
          ),
 diff --git a/lib/chat/panels/reply_suggestion_bar.dart b/lib/chat/panels/reply_suggestion_bar.dart
-index 5db1553..fccc826 100644
+index 5db1553..a1387cf 100644
 --- a/lib/chat/panels/reply_suggestion_bar.dart
 +++ b/lib/chat/panels/reply_suggestion_bar.dart
-@@ -32,6 +32,7 @@ class ReplySuggestionBar extends StatefulWidget {
+@@ -32,6 +32,8 @@ class ReplySuggestionBar extends StatefulWidget {
      required this.onToggle,
      required this.onSend,
      this.picked = const [],
 +    this.flat = false,
++    this.hint,
      this.playKey,
    });
- 
-@@ -42,6 +43,7 @@ class ReplySuggestionBar extends StatefulWidget {
- 
+
+@@ -42,6 +44,8 @@ class ReplySuggestionBar extends StatefulWidget {
+
    /// Those in the composer, as put in.
    final List<String> picked;
 +  final bool flat;
- 
++  final String? hint;
+
    /// What they are shown for (a conversation's, and these suggestions):
    /// played in once for each; null, each time.
-@@ -124,6 +126,7 @@ class _ReplySuggestionBarState extends State<ReplySuggestionBar>
+@@ -124,6 +128,8 @@ class _ReplySuggestionBarState extends State<ReplySuggestionBar>
                animation: _of(i),
                still: still,
                child: _Pill(
 +                flat: widget.flat,
++                hint: widget.hint,
                  text: said,
                  picked: widget.picked.contains(said),
                  onTap: () => widget.onPick(said),
-@@ -173,6 +176,7 @@ class _Entering extends AnimatedWidget {
- 
+@@ -173,6 +179,8 @@ class _Entering extends AnimatedWidget {
+
  class _Pill extends StatefulWidget {
    const _Pill({
 +    required this.flat,
++    required this.hint,
      required this.text,
      required this.picked,
      required this.onTap,
-@@ -181,6 +185,7 @@ class _Pill extends StatefulWidget {
+@@ -181,6 +189,8 @@ class _Pill extends StatefulWidget {
    });
- 
+
    final String text;
 +  final bool flat;
++  final String? hint;
    final bool picked;
    final VoidCallback onTap;
    final VoidCallback onToggle;
-@@ -245,18 +250,28 @@ class _PillState extends State<_Pill> {
+@@ -233,7 +243,9 @@ class _PillState extends State<_Pill> {
+         ? Color.alphaBlend(selection, fill)
+         : Color.alphaBlend(AppColors.bubbleHover, fill);
+     return IdeHover(
+-      message: context.l10n.replySuggestionHint(ideUsesMacKeys ? '⌘' : 'Ctrl'),
++      message:
++          widget.hint ??
++          context.l10n.replySuggestionHint(ideUsesMacKeys ? '⌘' : 'Ctrl'),
+       position: IdeHoverPosition.above,
+       child: HoverBuilder(
+         builder: (context, hovered) => GestureDetector(
+@@ -245,18 +257,28 @@ class _PillState extends State<_Pill> {
                duration: const Duration(milliseconds: 150),
                curve: Curves.easeOut,
                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
