@@ -4,6 +4,7 @@ import 'package:bao_link/bao_link.dart';
 import 'package:baoclient/appearance.dart';
 import 'package:baoclient/client.dart';
 import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/chat/chat_word_wrap.dart';
 import 'package:baocode/chat/edit_detail.dart';
 import 'package:baocode/chat/message_times.dart';
 import 'package:baocode/chat/reply_scroll.dart';
@@ -60,6 +61,7 @@ void main() {
     expect(second.preferredDarkColorTheme, 'Bao Dark');
     final values = <String, Object>{
       ChatWidth.settingKey: 'full',
+      ChatWordWrap.settingKey: true,
       UserMessageStyle.settingKey: 'sticky',
       EditDetail.settingKey: 'card',
       ReplyScroll.settingKey: 'start',
@@ -85,6 +87,8 @@ void main() {
     expect(ChatMinimap.enabled.value, isFalse);
     await loadAppearance(second);
     expect(ChatWidth.current.value, double.infinity);
+    expect(ChatWordWrap.on.value, isTrue);
+    addTearDown(ChatWordWrap.reset);
     expect(UserMessageStyle.current.value, UserMessageStyle.sticky);
     expect(EditDetail.current.value, EditDetail.card);
     expect(ReplyScroll.current.value, ReplyScroll.start);

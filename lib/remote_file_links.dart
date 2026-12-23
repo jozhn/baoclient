@@ -187,7 +187,11 @@ class _RemoteFileLinksState extends State<RemoteFileLinks> {
   final _existence = FileExistence(null);
   // Each Markdown message owns one stable gallery as it streams. Two replies
   // can name the same screenshot after the host overwrites it.
+  final _galleries = MarkdownGalleries();
   final _images = <(List<String>, String), Future<ImageAttachment?>>{};
+  // A mounted tile still owns its image after cache eviction. Avoid retaining
+  // any extra bytes (or disposed galleries) just for a later export.
+  var _shown = Expando<Map<String, WeakReference<ImageAttachment>>>();
   _Target? _target;
   FileLinkMenu? Function(String, {required bool code})? _recognize;
 
@@ -237,6 +241,7 @@ class _RemoteFileLinksState extends State<RemoteFileLinks> {
     final target = destination;
     if (_recognize == null || target != _target) {
       _images.clear();
+      _shown = Expando();
       _target = target;
       _recognize = (text, {required code}) {
         if (target == null || target.bot != null || widget.onOpen == null) {
@@ -250,6 +255,14 @@ class _RemoteFileLinksState extends State<RemoteFileLinks> {
     final child = MarkdownFileLinks(
       recognize: _recognize!,
       image: _image,
+      galleries: _galleries,
+      snapshot: (src, gallery) async {
+        if (target == null || !_current(target)) return null;
+        final path = _fileLink(target.root, src, image: true)?.path;
+        if (path == null) return null;
+        if (_shown[gallery]?[path]?.target case final image?) return image;
+        return _read(target, gallery, path);
+      },
       child: widget.child,
     );
     if (target == null || target.bot != null || widget.onOpen == null) {
@@ -370,6 +383,7 @@ class _RemoteFileLinksState extends State<RemoteFileLinks> {
             ),
           );
         }
+        (_shown[sources] ??= {})[path] = WeakReference(image);
         void preview() {
           if (!_current(target) || !context.mounted) return;
           final gallery = sources.map(resolve).nonNulls.toList();

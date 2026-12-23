@@ -44,6 +44,7 @@ const _english = <String, String>{
   '侧边栏': 'Sidebar',
   '更改与任务': 'Changes and tasks',
   '远程屏幕': 'Remote screen',
+  '对方电脑没有可用显示器，请连接或唤醒显示器后重试。': 'No display is available on the remote computer. Connect or wake a display and try again.',
   '连接帮助': 'Connection help',
   '连接其他电脑': 'Connect to another computer',
   '在另一台电脑打开 BaoCode → 设置 → 手机，复制配对链接。两台电脑的安全码一致后确认。': 'On the other computer, open BaoCode → Settings → Mobile and copy the pairing link. Confirm only if both security codes match.',

@@ -203,27 +203,33 @@ class _GroupSelectionState extends State<_GroupSelection> {
       showIdeMenu(
         region.context,
         position: position,
-        entries: [
-          for (final item in items)
-            IdeMenuAction(
-              AdaptiveTextSelectionToolbar.getButtonLabel(region.context, item),
-              keybinding: switch (item.type) {
-                ContextMenuButtonType.copy => '${modifier}C',
-                ContextMenuButtonType.selectAll => '${modifier}A',
-                _ => null,
-              },
-              onSelected: () {
-                if (region.mounted) item.onPressed?.call();
-              },
-            ),
-          if (text.trim().isNotEmpty)
-            IdeMenuAction(
-              AppLocalizations.of(region.context)!.chatQuote,
-              onSelected: () {
-                if (mounted) widget.onQuote(text);
-              },
-            ),
-        ],
+        entries: ideMenuGroups([
+          [
+            for (final item in items)
+              IdeMenuAction(
+                AdaptiveTextSelectionToolbar.getButtonLabel(
+                  region.context,
+                  item,
+                ),
+                keybinding: switch (item.type) {
+                  ContextMenuButtonType.copy => '${modifier}C',
+                  ContextMenuButtonType.selectAll => '${modifier}A',
+                  _ => null,
+                },
+                onSelected: () {
+                  if (region.mounted) item.onPressed?.call();
+                },
+              ),
+            if (text.trim().isNotEmpty)
+              IdeMenuAction(
+                AppLocalizations.of(region.context)!.chatQuote,
+                onSelected: () {
+                  if (mounted) widget.onQuote(text);
+                },
+              ),
+          ],
+          ...chatMenuActionsAt(region.context, position),
+        ]),
       );
     });
     return const SizedBox.shrink();
@@ -233,6 +239,6 @@ class _GroupSelectionState extends State<_GroupSelection> {
   Widget build(BuildContext context) => SelectionArea(
     onSelectionChanged: (value) => selected = value?.plainText ?? '',
     contextMenuBuilder: _groupTextMenu,
-    child: widget.child,
+    child: ChatWrapScope(child: widget.child),
   );
 }

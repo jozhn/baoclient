@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/chat/chat_word_wrap.dart';
 import 'package:baocode/chat/edit_detail.dart';
 import 'package:baocode/chat/message_times.dart';
 import 'package:baocode/chat/reply_scroll.dart';
@@ -50,6 +51,7 @@ Future<void> loadAppearance(LinkStore store) async {
   }
   Object? read(String key) => settings[key];
   ChatWidth.follow(settings, () => read(ChatWidth.settingKey));
+  ChatWordWrap.follow(settings);
   UserMessageStyle.follow(settings, () => read(UserMessageStyle.settingKey));
   EditDetail.follow(settings, () => read(EditDetail.settingKey));
   ReplyScroll.keep(settings, () => read(ReplyScroll.settingKey));

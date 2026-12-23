@@ -51,7 +51,19 @@ class _ComposerPaste extends Action<PasteTextIntent> {
       );
     }
     if (!canEdit()) return;
-    if (images.isEmpty) return pasteText();
+    if (images.isEmpty) {
+      final text = await WindowControls.readPasteboardText();
+      if (!canEdit() || uploading) return;
+      if (text != null && input.value.composing.isCollapsed) {
+        if (input.pasted(text) case final ref?) {
+          insert([
+            {'append': ref},
+          ]);
+          return;
+        }
+      }
+      return pasteText();
+    }
     if (images.any((image) => image.bytes.length > LinkLimits.image)) {
       throw ui('粘贴的单张图片不能超过 8 MB');
     }
@@ -66,8 +78,16 @@ class _ComposerPaste extends Action<PasteTextIntent> {
     ]);
   });
 
-  Widget field(TextField child) =>
-      Actions(actions: {PasteTextIntent: this}, child: child);
+  Widget field(
+    Widget Function(VoidCallback changed) builder, {
+    Object? tapRegion,
+  }) => Actions(
+    actions: {
+      PasteTextIntent: this,
+      ...input.historyActions(onInserted, canEdit),
+    },
+    child: _ComposerSuggestions(this, builder, tapRegion),
+  );
 
   Widget menu(BuildContext context, EditableTextState editor) =>
       ideInputMenu(context, editor, paste: paste);
@@ -218,7 +238,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   late final paste = _ComposerPaste(
     input,
     focus,
-    () => mounted && !sending && c.selection == id,
+    () => mounted && !_locked && c.selection == id,
     () => setState(() => saveText(input.text)),
     () => setState(() {}),
   );
@@ -297,6 +317,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     feed.sync();
     links = LinkedChats(feed);
     c.addListener(feed.sync);
+    draft.addListener(_syncDraft);
     // Autofocus alone loses to the workbench's existing focus when a new
     // conversation replaces the previous one in the same route.
     if (c.project != null &&
@@ -315,12 +336,38 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     }
   }
 
-  bool sending = false;
-  int? ref;
-  String? retryId, polishing;
+  // Keep the original editor read-only during its request. A newly opened
+  // editor may revise the draft, but cannot submit it twice.
+  bool _locked = false;
+  bool get sending => _locked || draft.sending;
+  String? polishing;
+
+  void _syncDraft() {
+    if (draft.text != input.text) {
+      input.value = TextEditingValue(
+        text: draft.text,
+        selection: TextSelection.collapsed(offset: draft.text.length),
+      );
+      if (draft.text.isEmpty) {
+        input.resetHistory();
+        picked = const [];
+      }
+    }
+    setState(() {});
+  }
+
+  void _quote(int? seq) {
+    if (_locked) return;
+    setState(() {
+      draft.ref = seq;
+      draft.retryId = null;
+    });
+  }
+
   final groupImages = <String, Future<Json>>{};
   @override
   void dispose() {
+    draft.removeListener(_syncDraft);
     c.removeListener(feed.sync);
     for (final layer in layers) {
       layer.dispose();
@@ -333,7 +380,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   }
 
   void change(String text) {
-    if (!mounted) return;
+    if (!mounted || _locked) return;
     input.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
@@ -346,7 +393,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     if (text.trim().isEmpty && draft.attachments.isEmpty) {
       draft.beforeIds = const [];
     }
-    retryId = null;
+    draft.retryId = null;
   }
 
   Future<void> editQueued(
@@ -355,13 +402,14 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   ) async {
     if (sending || paste.uploading || c.selection != id) return;
     final index = queue.indexWhere((entry) => entry.$1 == key);
+    if (index < 0) return;
     final message = queue[index].$2;
-    setState(() => sending = true);
+    setState(() => _locked = true);
     try {
       final result = await c.act(LinkMethods.cancelQueued, {'id': key});
       if (result['cancelled'] != true) return;
     } finally {
-      if (mounted) setState(() => sending = false);
+      if (mounted) setState(() => _locked = false);
     }
 
     _ComposerInput.appendMessage(draft, message.text.trimRight(), [
@@ -373,10 +421,8 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
           'n': ?image.number,
         },
     ]);
-    draft.beforeIds = [for (final entry in queue.skip(index + 1)) entry.$1];
-    if (!mounted || id != c.selection) return;
-    change(draft.text);
-    focus.requestFocus();
+    draft.restoreQueue([for (final entry in queue.skip(index + 1)) entry.$1]);
+    if (mounted && id == c.selection) focus.requestFocus();
   }
 
   void mention(String path) => paste.insert([
@@ -385,28 +431,24 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
 
   void send([bool now = false]) => guard(() async {
     if (sending || paste.uploading || id != c.selection) return;
-    final text = input.message.trim();
+    final message = input.message;
+    final text = message.text.trim();
     final images = input.images;
     if (text.isEmpty && images.isEmpty) return;
-    setState(() => sending = true);
-    retryId ??= encodeKey(randomBytes(16));
+    final before = draft.beforeIds;
+    final request = draft.retryId ??= encodeKey(randomBytes(16));
+    setState(() => _locked = draft.sending = true);
+    String? delivered;
     try {
       final turn = await c.send(
         text,
         now: now,
         images: images,
-        mentions: input.mentions,
-        ref: ref,
-        requestId: retryId,
+        mentions: message.mentions,
+        ref: draft.ref,
+        requestId: request,
       );
-      final before = draft.beforeIds;
-      draft.attachments.clear();
-      saveText('');
-      if (mounted) {
-        input.clear();
-        picked = const [];
-        ref = null;
-      }
+      delivered = request;
       if (!now && turn != null && mounted && c.selection == id) {
         final queue = c.update?.queued ?? const [];
         for (final key in before) {
@@ -417,7 +459,8 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
         }
       }
     } finally {
-      if (mounted) setState(() => sending = false);
+      _locked = false;
+      draft.finishSend(delivered);
     }
   });
 
@@ -428,7 +471,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
       await c.call(LinkMethods.cancelPolishPrompt, {'id': old});
       return;
     }
-    if (input.message.trim().isEmpty) return;
+    if (input.message.text.trim().isEmpty) return;
     final text = input.polishText;
     final request = encodeKey(randomBytes(12));
     setState(() => polishing = request);
@@ -438,7 +481,10 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
         'text': text,
         'project': ?c.project,
       });
-      if (mounted && polishing == request && text == input.polishText) {
+      if (mounted &&
+          !_locked &&
+          polishing == request &&
+          text == input.polishText) {
         input.polished(result['text']);
         saveText(input.text);
       }
@@ -707,7 +753,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                               final message = c.messages[keys[index]]!;
                               return groupMessage(
                                 message,
-                                () => setState(() => ref = message.seq),
+                                () => _quote(message.seq),
                               );
                             },
                           ),
@@ -802,13 +848,13 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                               ),
                             ),
                           ),
-                        if (ref != null)
+                        if (draft.ref case final ref?)
                           ControlRow(
-                            title: label('↪ ${groupQuote(ref!)}'),
+                            title: label('↪ ${groupQuote(ref)}'),
                             trailing: tool(
                               Codicons.close,
                               ui('取消引用'),
-                              () => setState(() => ref = null),
+                              _locked ? null : () => _quote(null),
                             ),
                           ),
                         if (u != null)
@@ -911,22 +957,28 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                     listenable: focus,
                     builder: (_, child) => _ComposerDrop(
                       paste: paste,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 150),
-                        decoration: BoxDecoration(
-                          color: AppColors.bubbleFill,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: focus.hasFocus
-                                ? Color.lerp(
-                                    AppColors.bubbleBorder(),
-                                    AppColors.accent,
-                                    .18,
-                                  )!
-                                : AppColors.bubbleBorder(),
-                          ),
+                      child: ChatComposerState.composerSurface(
+                        focused: focus.hasFocus,
+                        running: u?.live == true,
+                        box: AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
+                          decoration: ThemeSurfaceStyle.current != null
+                              ? null
+                              : BoxDecoration(
+                                  color: AppColors.bubbleFill,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: focus.hasFocus
+                                        ? Color.lerp(
+                                            AppColors.bubbleBorder(),
+                                            AppColors.accent,
+                                            .18,
+                                          )!
+                                        : AppColors.bubbleBorder(),
+                                  ),
+                                ),
+                          child: child,
                         ),
-                        child: child,
                       ),
                     ),
                     child: Column(
@@ -944,13 +996,16 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                               return KeyEventResult.ignored;
                             },
                             child: paste.field(
-                              TextField(
+                              (changed) => TextField(
                                 contextMenuBuilder: paste.menu,
-                                readOnly: sending,
+                                readOnly: _locked,
                                 autofocus: true,
                                 focusNode: focus,
                                 controller: input,
-                                onChanged: saveText,
+                                onChanged: (text) {
+                                  saveText(text);
+                                  changed();
+                                },
                                 minLines: 2,
                                 scrollPadding: EdgeInsets.zero,
                                 maxLines: ((bounds.maxHeight * .45 - 62) / 21)
@@ -1010,12 +1065,14 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                                 tool(
                                   Codicons.send,
                                   ui('排队发送'),
-                                  sending ? null : send,
+                                  sending || paste.uploading ? null : send,
                                 ),
                                 tool(
                                   Codicons.debugContinue,
                                   ui('打断并立即发送'),
-                                  () => send(true),
+                                  sending || paste.uploading
+                                      ? null
+                                      : () => send(true),
                                 ),
                               ],
                               const SizedBox(width: 5),
@@ -1232,33 +1289,34 @@ class RemoteFeed extends ChangeNotifier implements PagedChatFeed {
 /// Link sends remaining percentages, the desktop meters show consumption.
 /// Don't attribute a different account's limits to the selected account.
 UsageStats? planUsage(Map<String, Object?>? quota) {
-  final accounts =
-      (quota?['accounts'] as List?)?.whereType<Json>().toList() ?? [];
+  final accounts = _quotaRows(quota?['accounts']);
   final account =
       accounts.where((a) => a['current'] == true).firstOrNull ??
       (accounts.length == 1 ? accounts.first : null);
   if (account == null || account['off'] == true) return null;
   final limits = <RateLimitWindow>[];
-  for (final w in (account['windows'] as List? ?? []).whereType<Json>()) {
+  final now = DateTime.now();
+  for (final w in _quotaWindows(account, now, _quotaTime(quota?['back']))) {
     final left = w['left'];
     if (left is! num || !left.isFinite || left < 0 || left > 100) continue;
-    final name = (w['name'] as String?)?.trim() ?? '';
-    final minutes = w['minutes'];
-    final label = switch (minutes) {
+    final name = _quotaText(w['name']);
+    final period = switch (w['minutes']) {
       300 => '5-hour limit',
-      10080 => name.isEmpty ? 'Weekly limit' : 'Weekly $name limit',
+      1440 => clientEnglish ? 'Daily limit' : '每日额度',
+      10080 => 'Weekly limit',
       final int n when n > 0 => clientEnglish ? '$n minute limit' : '$n 分钟额度',
-      _ => name,
+      _ => '',
     };
+    final label = [
+      if (name.isNotEmpty) name,
+      if (period.isNotEmpty) period,
+    ].join(' · ');
     if (label.isEmpty) continue;
-    final resets = w['resets'];
     limits.add(
       RateLimitWindow(
         label,
         (100 - left) / 100,
-        resetsAt: resets is int
-            ? DateTime.fromMillisecondsSinceEpoch(resets)
-            : null,
+        resetsAt: _quotaTime(w['resets']),
       ),
     );
   }

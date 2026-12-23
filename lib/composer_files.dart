@@ -4,6 +4,33 @@ part of 'main.dart';
 // local paths. A project-tree drag already refers to a file on the host.
 typedef _ProjectFileDrag = ({String selection, String? project, String path});
 
+const _imageLimit = '单张图片不能超过 8 MB，每次粘贴总计不能超过 32 MB。';
+
+Future<ImageAttachment?> _selectedImage(ComposerFile file, int size) async {
+  if (!file.maybeImage) return null;
+  final ext = paths.extension(file.name).toLowerCase();
+  if (const {'.png', '.jpg', '.jpeg', '.gif', '.webp'}.contains(ext)) {
+    if (size > LinkLimits.image) return null;
+    final bytes = await File(file.path).readAsBytes();
+    if (bytes.length != size) throw ui('文件不完整');
+    return ImageAttachment(
+      name: file.name,
+      mediaType: 'image/${ext == '.jpg' ? 'jpeg' : ext.substring(1)}',
+      bytes: bytes,
+    );
+  }
+  // Explorer may supply BMP/TIFF only as a file. Limit the converted PNG,
+  // not the uncompressed source. Older runners return null (regular file).
+  try {
+    return await WindowControls.readImageFile(file.path);
+  } on PlatformException catch (error) {
+    if (error.code == 'image_too_large') throw ui(_imageLimit);
+    rethrow;
+  }
+}
+
+class _UploadCancelled implements Exception {}
+
 extension _LocalAttachments on _ComposerPaste {
   Future<void> pick() async {
     final files = await openFiles();
@@ -13,9 +40,23 @@ extension _LocalAttachments on _ComposerPaste {
 
   Future<void> addFiles(List<ComposerFile> files, {int? offset}) async {
     if (files.isEmpty || uploading || !canEdit()) return;
+    // Reserve the drop region before the first file stat, not just after
+    // confirmation. A second native drop must not report a false success.
+    uploading = true;
+    refresh();
+    try {
+      await _addFiles(files, offset);
+    } finally {
+      uploading = false;
+      if (canEdit()) refresh();
+    }
+  }
+
+  Future<void> _addFiles(List<ComposerFile> files, int? offset) async {
     final c = input.c;
     final selection = c.selection, project = c.project;
     final before = input.value;
+    final attachments = input.draft.attachments.toList();
     final at = offset == null
         ? before.selection
         : TextSelection.collapsed(offset: offset);
@@ -27,28 +68,28 @@ extension _LocalAttachments on _ComposerPaste {
     for (final (i, file) in files.indexed) {
       if (file.directory) throw ui('暂不支持上传文件夹，请选择其中的文件。');
       if (!paths.isAbsolute(file.path) ||
+          (Platform.isWindows &&
+              !RegExp(r'^[A-Za-z]:[\\/][^:]*$').hasMatch(file.path)) ||
           await FileSystemEntity.type(file.path, followLinks: false) !=
               FileSystemEntityType.file) {
         throw ui('请选择可读取的本地文件。');
       }
       if (!current()) return;
-      final source = XFile(file.path);
-      final size = await source.length();
-      final ext = paths.extension(file.name).toLowerCase();
-      if (const {'.png', '.jpg', '.jpeg', '.gif', '.webp'}.contains(ext) &&
-          size <= LinkLimits.image) {
-        imageBytes += size;
-        if (imageBytes > 32 * 1024 * 1024) {
-          throw ui('单张图片不能超过 8 MB，每次粘贴总计不能超过 32 MB。');
+      final size = await File(file.path).length();
+      if (!current()) return;
+      final image = await _selectedImage(file, size);
+      if (!current()) return;
+      if (image != null) {
+        imageBytes += image.bytes.length;
+        if (image.bytes.length > LinkLimits.image ||
+            imageBytes > 32 * 1024 * 1024) {
+          throw ui(_imageLimit);
         }
-        final bytes = await source.readAsBytes();
-        if (bytes.length != size || imagePixelSize(bytes) == null) {
-          throw ui('文件不完整');
-        }
+        if (imagePixelSize(image.bytes) == null) throw ui('文件不完整');
         entries.add({
-          'name': file.name,
-          'type': 'image/${ext == '.jpg' ? 'jpeg' : ext.substring(1)}',
-          'data': base64Encode(bytes),
+          'name': image.name ?? file.name,
+          'type': image.mediaType,
+          'data': base64Encode(image.bytes),
         });
       } else {
         if (c.group != null) throw ui('群聊仅支持 8 MB 内的图片');
@@ -56,27 +97,45 @@ extension _LocalAttachments on _ComposerPaste {
         entries.add({});
       }
     }
-    if (!current() || uploading) return;
+    if (!current()) return;
     if (uploads.isNotEmpty) {
       final context = focus.context;
       if (context == null || !context.mounted || !c.online) return;
       final peer = c.peer;
       final params = {'project': ?project, 'bot': ?c.bot};
       final name = c.target?.name ?? c.device;
-      final confirmed = await confirm(
-        context,
-        clientEnglish ? 'Upload to $name' : '上传到 $name',
-        uploads.keys.map((i) => files[i].name).join('\n'),
-        ui('上传'),
-      );
-      bool connected() => current() && c.online && c.peer == peer;
-      if (!confirmed || !connected() || uploading) return;
-      uploading = true;
-      refresh();
+      var cancelled = false;
+      bool connected() => !cancelled && current() && c.online && c.peer == peer;
+      // A switch away and back during confirmation or between chunks still
+      // cancels the batch, even if the original editor remains mounted.
+      void checkSession() => cancelled = !connected();
+      c.addListener(checkSession);
       try {
+        final confirmed = await confirm(
+          context,
+          clientEnglish ? 'Upload to $name' : '上传到 $name',
+          uploads.keys.map((i) => files[i].name).join('\n'),
+          ui('上传'),
+        );
+        if (!confirmed || !connected()) return;
         for (final MapEntry(key: i, value: size) in uploads.entries) {
           if (!connected()) return;
           final file = XFile(files[i].path);
+          // An error resets the Link stream. A normal EOF could be mistaken
+          // for successful completion of a truncated upload.
+          Stream<Uint8List> pieces() async* {
+            if (!connected()) throw _UploadCancelled();
+            var read = 0;
+            await for (final chunk in file.openRead()) {
+              if (!connected()) throw _UploadCancelled();
+              read += chunk.length;
+              if (read > size) throw ui('文件不完整');
+              yield chunk;
+            }
+            if (!connected()) throw _UploadCancelled();
+            if (read != size) throw ui('文件不完整');
+          }
+
           final args = {...params, 'name': files[i].name};
           Json result;
           try {
@@ -85,15 +144,19 @@ extension _LocalAttachments on _ComposerPaste {
                 LinkMethods.uploadPieces,
                 args,
                 size,
-                file.openRead(),
+                pieces(),
               ),
             );
           } on LinkRemoteException catch (error) {
             if (error.code != 'unknown' || size > LinkLimits.upload) rethrow;
             if (!connected()) return;
-            final bytes = await file.readAsBytes();
+            final bytes = Uint8List(size);
+            var start = 0;
+            await for (final chunk in pieces()) {
+              bytes.setAll(start, chunk);
+              start += chunk.length;
+            }
             if (!connected()) return;
-            if (bytes.length != size) throw ui('文件不完整');
             result = map(
               await peer.call(LinkMethods.upload, {
                 ...args,
@@ -106,12 +169,23 @@ extension _LocalAttachments on _ComposerPaste {
           if (path is! String || path.isEmpty) throw ui('文件上传失败，请重试。');
           entries[i] = {'path': path};
         }
+      } on _UploadCancelled {
+        return;
       } finally {
-        uploading = false;
-        if (canEdit()) refresh();
+        c.removeListener(checkSession);
       }
     }
-    if (current()) insert(entries, at: input.text == before.text ? at : null);
+    if (!current()) return;
+    final unchanged =
+        input.text == before.text &&
+        (input.selection.isCollapsed || input.selection == before.selection) &&
+        listEquals(input.draft.attachments, attachments);
+    insert(
+      entries,
+      at: unchanged
+          ? at
+          : TextSelection.collapsed(offset: input.selection.extentOffset),
+    );
   }
 }
 
@@ -140,11 +214,16 @@ class _ComposerDropState extends State<_ComposerDrop>
     return paste.input.text.length;
   }
 
+  bool acceptsDrop(Offset position) {
+    if (!paste.canEdit() || paste.uploading) return false;
+    // FileDrops may fall back to the last hovered region on a fast exit.
+    final box = context.findRenderObject() as RenderBox;
+    return box.size.contains(box.globalToLocal(position));
+  }
+
   @override
   void fileDragOver(Offset position, List<ComposerFile> files) {
-    if (!hovering && paste.canEdit() && !paste.uploading) {
-      setState(() => hovering = true);
-    }
+    if (!hovering) setState(() => hovering = true);
   }
 
   @override
@@ -155,9 +234,6 @@ class _ComposerDropState extends State<_ComposerDrop>
   @override
   void fileDrop(Offset position, List<ComposerFile> files) {
     fileDragLeave();
-    // FileDrops can fall back to the last hovered region on a fast exit.
-    final box = context.findRenderObject() as RenderBox;
-    if (!box.size.contains(box.globalToLocal(position))) return;
     final offset = offsetAt(position);
     guard(() => paste.addFiles(files, offset: offset));
   }
@@ -174,6 +250,7 @@ class _ComposerDropState extends State<_ComposerDrop>
   @override
   Widget build(BuildContext context) => FileDropRegion(
     delegate: this,
+    accepts: acceptsDrop,
     child: DragTarget<_ProjectFileDrag>(
       onWillAcceptWithDetails: (details) => accepts(details.data),
       onAcceptWithDetails: (details) {

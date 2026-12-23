@@ -4,6 +4,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:bao_link/bao_link_io.dart';
 import 'package:bao_screen/bao_screen.dart';
 import 'package:baoclient/screen.dart';
+import 'package:baoclient/client.dart' show describe;
 import 'package:baocode/ide/ide_menu.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/l10n/app_localizations.dart';
@@ -46,6 +47,12 @@ class _ScreenChannel extends Fake implements LinkChannel {
 }
 
 void main() {
+  test('noDisplay explains how to recover a remote screen', () {
+    expect(
+      describe(const LinkRemoteException('noDisplay', 'No displays available')),
+      contains('唤醒显示器'),
+    );
+  });
   testWidgets('zoomed caption ends at display menu and menu keys stay local', (
     tester,
   ) async {

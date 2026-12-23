@@ -159,7 +159,9 @@ extension _WorkspaceHeader on _WorkbenchState {
     return PreferredSize(
       preferredSize: const Size.fromHeight(AppMetrics.headerHeight),
       child: Material(
-        color: AppColors.sidebarSurface,
+        color: ThemeSurfaceStyle.current == null
+            ? AppColors.sidebarSurface
+            : Colors.transparent,
         child: SizedBox(
           height: AppMetrics.headerHeight,
           child: Stack(

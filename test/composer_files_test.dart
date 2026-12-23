@@ -16,8 +16,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _Uploads implements LinkPeer {
   final uploads = <Json>[];
-  Completer<void>? hold;
-  bool legacy = false;
+  Completer<void>? hold, pauseAfterFirstChunk;
+  int attempts = 0, chunks = 0;
+  bool legacy = false, aborted = false;
 
   @override
   Future<Object?> callWithPieces(
@@ -29,8 +30,21 @@ class _Uploads implements LinkPeer {
     Duration idle = const Duration(seconds: 30),
   }) async {
     expectSync(method, LinkMethods.uploadPieces);
-    if (legacy) throw const LinkRemoteException('unknown', 'Old host');
-    final bytes = await pieces.expand((chunk) => chunk).toList();
+    attempts++;
+    if (legacy) {
+      await hold?.future;
+      throw const LinkRemoteException('unknown', 'Old host');
+    }
+    final bytes = <int>[];
+    try {
+      await for (final chunk in pieces) {
+        bytes.addAll(chunk);
+        if (++chunks == 1) await pauseAfterFirstChunk?.future;
+      }
+    } catch (_) {
+      aborted = true;
+      rethrow;
+    }
     expectSync(bytes, hasLength(size));
     uploads.add({...params, 'bytes': bytes});
     await hold?.future;
@@ -93,8 +107,13 @@ class _Client extends Controller {
   }
 }
 
-Future<_Client> _render(WidgetTester tester, {bool panel = false}) async {
+Future<_Client> _render(
+  WidgetTester tester, {
+  bool panel = false,
+  bool group = false,
+}) async {
   final c = _Client();
+  if (group) c.group = 'g';
   addTearDown(c.dispose);
   await tester.pumpWidget(
     MaterialApp(
@@ -153,11 +172,19 @@ List<Json> _files() {
   ];
 }
 
-Future<void> _paste(WidgetTester tester, List<Json> files) async {
+Future<void> _paste(
+  WidgetTester tester,
+  List<Json> files, {
+  Json? Function(String path)? readImage,
+  bool waitForConfirmation = true,
+}) async {
   const window = MethodChannel('baocode/window');
   final messenger = tester.binding.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(window, (call) async {
     if (call.method == 'readPasteboardFiles') return files;
+    if (call.method == 'readImageFile') {
+      return readImage!(call.arguments as String);
+    }
     expect(call.method, isNot('readPasteboardImages'));
     return null;
   });
@@ -165,6 +192,7 @@ Future<void> _paste(WidgetTester tester, List<Json> files) async {
   await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
   await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
   await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  if (!waitForConfirmation) return;
   await _until(tester, () => find.text('上传').evaluate().isNotEmpty);
   await tester.pumpAndSettle();
 }
@@ -212,6 +240,120 @@ void main() {
   );
 
   testWidgets(
+    'upload completion inserts at the new caret without replacing selected chips or text',
+    (tester) async {
+      final c = await _render(tester);
+      final field = find.byType(TextField).last;
+      await tester.enterText(field, 'a');
+      final input = tester.widget<TextField>(field).controller!;
+      final draft = c.drafts[c.selection]!;
+      await _paste(tester, [
+        {'path': File('assets/app_icon.png').absolute.path},
+      ], waitForConfirmation: false);
+      await _until(tester, () => draft.attachments.isNotEmpty);
+      final image = draft.attachments.single;
+      final hold = c.peer.hold = Completer<void>();
+      final files = _files();
+      await _paste(tester, [files.last]);
+      expect(c.peer.attempts, 0);
+      await tester.tap(find.text('上传'));
+      await _until(tester, () => c.peer.uploads.isNotEmpty);
+      await tester.pump(const Duration(milliseconds: 400));
+      final position = tester.getCenter(field);
+      final args = {'x': position.dx, 'y': position.dy, 'files': files};
+      for (final method in ['dragUpdate', 'drop']) {
+        expect(await FileDrops.handle(MethodCall(method, args)), isFalse);
+      }
+      final changed = '${input.text}new';
+      input.value = TextEditingValue(
+        text: changed,
+        selection: TextSelection(baseOffset: 0, extentOffset: changed.length),
+      );
+      hold.complete();
+      await _until(tester, () => draft.attachments.length == 2);
+      await tester.pumpAndSettle();
+      expect(input.text, '$changed \uFFFC ');
+      expect(draft.attachments.first, same(image));
+      expect(draft.attachments.last['path'], '/remote/two.csv');
+      expect(c.peer.attempts, 1);
+    },
+    variant: windows,
+  );
+
+  testWidgets(
+    'group paste converts selected BMP and TIFF files in order without uploading',
+    (tester) async {
+      final c = await _render(tester, group: true);
+      await tester.enterText(find.byType(TextField).last, 'draft');
+      final dir = File(_files().first['path'] as String).parent;
+      final selected = [
+        for (final ext in ['BMP', 'tiff'])
+          File('${dir.path}/photo.$ext')..writeAsStringSync('fixture'),
+      ];
+      final reads = <String>[];
+      final png = File('assets/app_icon.png').readAsBytesSync();
+      await _paste(
+        tester,
+        [
+          for (final file in selected) {'path': file.path},
+        ],
+        readImage: (path) {
+          reads.add(path);
+          return {'type': 'image/png', 'bytes': png};
+        },
+        waitForConfirmation: false,
+      );
+      final draft = c.drafts[c.selection]!;
+      await _until(tester, () => draft.attachments.length == 2);
+      await tester.pumpAndSettle();
+      expect(reads, selected.map((file) => file.path));
+      expect(draft.attachments.map((e) => e['name']), [
+        'photo.BMP',
+        'photo.tiff',
+      ]);
+      expect(
+        draft.attachments.map((e) => e['type']),
+        everyElement('image/png'),
+      );
+      expect(c.peer.attempts, 0);
+      expect(find.text('上传'), findsNothing);
+    },
+    variant: windows,
+  );
+
+  testWidgets(
+    'oversized converted images never enter the draft or upload fallback',
+    (tester) async {
+      final c = await _render(tester);
+      await tester.enterText(find.byType(TextField).last, 'draft');
+      final dir = File(_files().first['path'] as String).parent;
+      final file = File('${dir.path}/image.bmp')..writeAsStringSync('fixture');
+      await _paste(
+        tester,
+        [
+          {'path': file.path},
+        ],
+        readImage: (_) => {
+          'type': 'image/png',
+          'bytes': Uint8List(LinkLimits.image + 1),
+        },
+        waitForConfirmation: false,
+      );
+      await _until(
+        tester,
+        () => notices.notifications.any((n) => n.message.contains('8 MB')),
+      );
+      notices.close(
+        notices.notifications.firstWhere((n) => n.message.contains('8 MB')),
+      );
+      expect(find.text('上传'), findsNothing);
+      expect(c.drafts[c.selection]!.attachments, isEmpty);
+      expect(c.peer.attempts, 0);
+    },
+    variant: windows,
+  );
+
+  testWidgets(
     'native drops use the pointer, respect cancellation and never upload outside the composer',
     (tester) async {
       final c = await _render(tester);
@@ -236,6 +378,7 @@ void main() {
       await FileDrops.handle(const MethodCall('dragExit'));
       expect(input.text, 'draft');
       expect(await FileDrops.handle(MethodCall('drop', args)), isTrue);
+      expect(await FileDrops.handle(MethodCall('drop', args)), isFalse);
       await _until(tester, () => find.text('取消').evaluate().isNotEmpty);
       await tester.pumpAndSettle();
       await tester.tap(find.text('取消'));
@@ -300,6 +443,79 @@ void main() {
         '/remote/existing note.txt',
         '/remote/two.csv',
       ]);
+    },
+    variant: windows,
+  );
+
+  for (final closeEditor in [false, true]) {
+    testWidgets(
+      '${closeEditor ? 'closing the editor' : 'switching session'} aborts the active stream before its next chunk',
+      (tester) async {
+        final c = await _render(tester);
+        if (closeEditor) {
+          await tester.tapAt(
+            tester.getRect(find.byType(UserMessageBubble)).centerRight -
+                const Offset(35, 0),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(InlineMessageEditor), findsOneWidget);
+        } else {
+          await tester.enterText(find.byType(TextField).last, 'unchanged');
+        }
+        final files = _files();
+        File(files.first['path'] as String)
+            .writeAsBytesSync(Uint8List(512 * 1024));
+        final pause = c.peer.pauseAfterFirstChunk = Completer<void>();
+        await _paste(tester, files);
+        expect(c.peer.attempts, 0);
+        await tester.tap(find.text('上传'));
+        await _until(tester, () => c.peer.chunks == 1);
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        if (closeEditor) {
+          tester
+              .widget<InlineMessageEditor>(find.byType(InlineMessageEditor))
+              .close();
+          await tester.pumpAndSettle();
+          expect(find.byType(InlineMessageEditor), findsNothing);
+        } else {
+          c.session = 'new';
+        }
+        pause.complete();
+        await _until(tester, () => c.peer.aborted);
+        expect(c.peer.chunks, 1);
+        expect(c.peer.attempts, 1);
+        expect(c.peer.uploads, isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: windows,
+    );
+  }
+
+  testWidgets(
+    'a session change prevents a delayed old-host fallback and rejects stale drops',
+    (tester) async {
+      final c = await _render(tester);
+      final field = find.byType(TextField).last;
+      await tester.enterText(field, 'draft');
+      final files = _files();
+      c.peer.legacy = true;
+      final hold = c.peer.hold = Completer<void>();
+      await _paste(tester, files);
+      await tester.tap(find.text('上传'));
+      await _until(tester, () => c.peer.attempts == 1);
+      c.session = 'next';
+      hold.complete();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      final position = tester.getCenter(field);
+      final args = {'x': position.dx, 'y': position.dy, 'files': files};
+      for (final method in ['dragUpdate', 'drop']) {
+        expect(await FileDrops.handle(MethodCall(method, args)), isFalse);
+      }
+      expect(c.peer.uploads, isEmpty);
+      expect(c.peer.attempts, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
     },
     variant: windows,
   );

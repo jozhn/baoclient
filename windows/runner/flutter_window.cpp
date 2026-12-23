@@ -421,6 +421,32 @@ bool FlutterWindow::OnCreate() {
       result->Success(Value(FileEntries(ClipboardFilePaths())));
       return;
     }
+    if (call.method_name() == "readImageFile" && call.arguments()) {
+      const auto* text = std::get_if<std::string>(call.arguments());
+      const auto path = text ? WideText(*text) : std::wstring();
+      // As for FileEntries, never resolve UNC, device or stream paths.
+      if (path.size() < 3 || path[1] != L':' ||
+          (path[2] != L'\\' && path[2] != L'/') ||
+          path.find(L':', 2) != std::wstring::npos) {
+        result->Success();
+        return;
+      }
+      auto image = ImageAtPath(path);
+      if (!image) {
+        result->Success();
+        return;
+      }
+      if (image->bytes.size() > 8 * 1024 * 1024) {
+        result->Error("image_too_large", "Image limit exceeded");
+        return;
+      }
+      flutter::EncodableMap entry;
+      entry[Value("bytes")] = Value(std::move(image->bytes));
+      entry[Value("type")] = Value(image->media_type);
+      entry[Value("name")] = Value(image->name);
+      result->Success(Value(std::move(entry)));
+      return;
+    }
     if (call.method_name() == "readPasteboardImages") {
       flutter::EncodableList images;
       size_t total = 0;

@@ -13,6 +13,9 @@ import 'package:baocode/chat/side_panel/file_link_menu.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/content_image.dart' show ContentImage;
 import 'package:baocode/chat/widgets/markdown_view.dart';
+import 'package:baocode/chat/widgets/reply_image.dart';
+import 'package:baocode/chat/widgets/turn_footer.dart';
+import 'package:image/image.dart' as img;
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/theme/material_file_icons.dart';
 import 'package:flutter/gestures.dart';
@@ -60,11 +63,13 @@ class _Images extends Controller {
 
   final requests = <Json>[];
   final response = Completer<Json>();
+  Json Function(int request)? respond;
 
   @override
   Future<Json> call(String method, [Json params = const {}]) async {
     expect(method, LinkMethods.image);
     requests.add(params);
+    if (respond case final reply?) return reply(requests.length);
     return response.future;
   }
 }
@@ -84,7 +89,103 @@ Widget _message(_Images c, String text) => MaterialApp(
   ),
 );
 
+Json _sample(int red) {
+  final image = img.Image(width: 64, height: 48)
+    ..clear(img.ColorRgb8(red, 35, 78));
+  return {'data': base64Encode(img.encodePng(image))};
+}
+
+Future<Set<int>> _exportColors(
+  WidgetTester tester,
+  BuildContext context,
+  String text, {
+  List<ReplyPart>? parts,
+}) async {
+  final result = await tester.runAsync(() async {
+    final image = await renderMarkdownReplyImage(
+      context,
+      text,
+      parts: parts,
+      contentWidth: 520,
+      branding: false,
+    );
+    final decoded = img.decodePng(image!.bytes)!;
+    return {
+      for (final pixel in decoded)
+        if (pixel.g == 35 && pixel.b == 78) pixel.r.toInt(),
+    };
+  });
+  return result!;
+}
+
 void main() {
+  testWidgets(
+    'export reuses the displayed screenshot after the host overwrites it',
+    (tester) async {
+      const text = '![shot](result.png)';
+      final c = _Images()..respond = (_) => _sample(237);
+      addTearDown(c.dispose);
+      await tester.pumpWidget(_message(c, text));
+      await tester.pump();
+      expect(find.byType(ContentImage), findsOneWidget);
+      c.respond = (_) => _sample(12);
+      final context = tester.element(find.byType(MarkdownView));
+      final colors = await _exportColors(tester, context, text);
+      expect(colors, contains(237));
+      expect(colors, isNot(contains(12)));
+      expect(c.requests, hasLength(1));
+      final other = await _exportColors(tester, context, 'Other\n\n$text');
+      expect(other, contains(12));
+      expect(other, isNot(contains(237)));
+      expect(c.requests, hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'a footer exports both identical history parts from their own galleries',
+    (tester) async {
+      const text = '![shot](result.png)';
+      final c = _Images()
+        ..items = [
+          for (var i = 0; i < 2; i++)
+            {'t': 'text', 'text': text, 'final': true},
+        ]
+        ..respond = (request) => _sample(request == 1 ? 237 : 12);
+      addTearDown(c.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Chat(
+              c,
+              usage: null,
+              onCloseContext: () {},
+              onProject: (_) {},
+              onFiles: () {},
+              onOpenFile: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byType(ContentImage), findsNWidgets(2));
+      final footer = find.byType(TurnFooter);
+      final widget = tester.widget<TurnFooter>(footer);
+      expect(widget.answer, '$text\n\n$text');
+      final colors = await _exportColors(
+        tester,
+        tester.element(footer),
+        widget.answer!,
+        parts: widget.parts,
+      );
+      expect(colors, containsAll([237, 12]));
+      expect(c.requests, hasLength(2));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets(
     'read, edit and search tools open only the named remote project file',
     (tester) async {
@@ -144,6 +245,42 @@ void main() {
         (path: 'lib/page.dart', range: const FileLineRange(17), diff: false),
       ]);
     },
+  );
+
+  testWidgets(
+    'long reply export uses remote images and preserves full-resolution strips',
+    (tester) async {
+      final c = _Images();
+      addTearDown(c.dispose);
+      final sample = img.Image(width: 64, height: 48)
+        ..clear(img.ColorRgb8(237, 35, 78));
+      c.response.complete({'data': base64Encode(img.encodePng(sample))});
+      await tester.pumpWidget(_message(c, 'Export'));
+      final context = tester.element(find.byType(MarkdownView));
+      final markdown =
+          '![remote](screens/sample.png)\n\n${List.filled(210, 'Example').join('  \n')}\n\n![remote](screens/sample.png)';
+      final result = await tester.runAsync(() async {
+        final image = await renderMarkdownReplyImage(
+          context,
+          markdown,
+          contentWidth: 520,
+          branding: false,
+        );
+        return img.decodePng(image!.bytes);
+      });
+      expect(result, isNotNull);
+      expect(result!.height, greaterThan(8192));
+      expect(result.width, 1152);
+      expect(
+        result.width * result.height * 4,
+        lessThanOrEqualTo(64 * 1024 * 1024),
+      );
+      expect(result.any((p) => p.r == 237 && p.g == 35 && p.b == 78), isTrue);
+      expect(c.requests, [
+        {'project': 'p', 'path': 'screens/sample.png'},
+      ]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets('a Markdown screenshot loads over Link and opens the gallery', (

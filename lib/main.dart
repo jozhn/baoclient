@@ -44,14 +44,54 @@ import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
 import 'package:baocode/chat/composer/kernel_option_text.dart';
 import 'package:baocode/chat/composer/composer.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart'
-    show ComposerImageChip, ComposerTokenChip, ComposerTokenEmbed;
+    show
+        ComposerImageChip,
+        ComposerTokenChip,
+        ComposerTokenEmbed,
+        ComposerCodeChip,
+        ComposerCodeEmbed,
+        ComposerPastedTextChip,
+        ComposerPastedTextEmbed;
 import 'package:baocode/chat/composer/composer_files.dart'
-    show ComposerFile, fileReferenceText, parseFileReference;
+    show
+        ComposerFile,
+        fileReferenceText,
+        parseFileReference,
+        CodeReference,
+        PastedText,
+        AppendedText,
+        codeAppendix,
+        CopiedCode,
+        splitCodeAppendix;
+import 'package:baocode/chat/composer/suggestion_menu.dart'
+    show SuggestionMenu, SuggestionMatch, rankSuggestions;
+import 'package:baocode/chat/composer/composer_mock_data.dart'
+    show Suggestion, SuggestionKind, fuzzyMatch;
+import 'package:baocode/customize/agent_plugins_pane.dart'
+    show PluginDetailFrame, PluginDetailHero, PluginSectionHeading;
+import 'package:baocode/customize/plugins_view.dart' show CompactSearchField;
+import 'package:baocode/chat/floating/floating_layer.dart' show FloatingLayer;
+import 'package:baocode/chat/panels/limit_reset_panel.dart' show resetTime;
+import 'package:baocode/models/codex/codex_quota_format.dart'
+    show quotaWindowName, quotaLabelBeforeText, quotaResets;
+import 'package:baocode/theme/theme_optical_widgets.dart'
+    show
+        OpticalControlSurface,
+        OpticalControlTier,
+        OpticalDialogSurface,
+        OpticalAmbientBackdrop;
+import 'package:baocode/theme/theme_surface_style.dart' show ThemeSurfaceStyle;
+import 'package:baocode/kernel/plugins/plugin_model_ref.dart'
+    show parsePluginGroupId, parsePluginModelRef, pluginDefaultModelId;
+import 'package:baocode/chat/composer/session_model_picker.dart'
+    show ModelPickerRailOrderSetting;
+import 'package:baocode/models/model_provider.dart' show builtinProviderId;
 import 'package:baocode/chat/composer/file_drop.dart';
 import 'package:baocode/chat/widgets/image_thumbnails.dart'
     show ImageThumbnails, showImageGallery;
 import 'package:baocode/chat/widgets/hover_scroll_text.dart';
-import 'package:baocode/chat/side_panel/file_link_menu.dart' show ChatItemMenu;
+import 'package:baocode/chat/side_panel/file_link_menu.dart'
+    show ChatItemMenu, chatMenuActionsAt;
 import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/composer/pickers_row.dart';
@@ -115,6 +155,7 @@ import 'package:baocode/settings/pages/settings_dropdown.dart';
 import 'package:baocode/ide/ide_menu.dart'
     show
         IdeMenuAction,
+        IdeMenuColors,
         IdeMenuEntry,
         IdeMenuSeparator,
         IdeMenuButton,
@@ -161,6 +202,8 @@ import 'appearance.dart';
 
 import 'package:baocode/settings/pages/appearance_page.dart';
 import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/chat/chat_word_wrap.dart';
+import 'package:baocode/chat/widgets/code_citation.dart' show ChatWrapScope;
 import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/sidebar/sidebar_times.dart';
 
@@ -175,6 +218,8 @@ import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 part 'chat.dart';
 part 'composer_input.dart';
 part 'composer_files.dart';
+part 'composer_suggestions.dart';
+part 'remote_quota.dart';
 part 'bot_chat.dart';
 part 'group_chat.dart';
 part 'remote_interaction.dart';
@@ -590,6 +635,9 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
 
   bool skills = false;
   bool searching = false;
+  // Island changes its widget hierarchy when previewing an optical theme.
+  // Reparent the live conversation instead of recreating its editor and feed.
+  final conversationKey = GlobalKey();
   final historyKey = GlobalKey();
   ({String id, String query})? pendingSearch;
   void revealMatch() {
@@ -751,6 +799,12 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             checked: EditorMinimap.on.value,
           ),
         ] else ...[
+          if (!skills && !devices)
+            command(
+              l.menuWordWrap,
+              ChatWordWrap.toggle,
+              checked: ChatWordWrap.on.value,
+            ),
           command(
             !hidden && !narrow ? l.menuHideSidebar : l.menuShowSidebar,
             toggleRail,
@@ -1043,17 +1097,23 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   );
 
   @override
-  Widget build(BuildContext context) =>
-      withToasts(workspace(), ide: fastIde && !devices && c.online);
+  Widget build(BuildContext context) => withToasts(
+    ColoredBox(
+      color: AppColors.sidebarSurface,
+      child: OpticalAmbientBackdrop(child: workspace()),
+    ),
+    ide: fastIde && !devices && c.online,
+  );
 
   Widget workspace() => LayoutBuilder(
     builder: (context, bounds) {
       narrow = bounds.maxWidth < 760;
       wide = bounds.maxWidth >= (hidden ? 790 : 1090);
       final manage = devices || !c.online;
+      final optical = ThemeSurfaceStyle.current != null;
       if (manage) {
         return Scaffold(
-          backgroundColor: AppColors.code,
+          backgroundColor: optical ? Colors.transparent : AppColors.code,
           body: Column(
             children: [
               SizedBox(
@@ -1094,7 +1154,9 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           c.summary?.title;
       final u = c.update;
       final rail = Material(
-        color: AppColors.sidebarSurface,
+        color: optical && !narrow
+            ? Colors.transparent
+            : AppColors.sidebarSurface,
         child: SizedBox(
           width: sidebarWidth,
           child: Column(
@@ -1252,13 +1314,12 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
               newChat,
           SingleActivator(LogicalKeyboardKey.comma, control: !mac, meta: mac):
               manageDevices,
-          if (skills)
-            const SingleActivator(LogicalKeyboardKey.escape): showSkills,
         },
         child: Focus(
           autofocus: true,
           child: Scaffold(
             key: scaffold,
+            backgroundColor: optical ? Colors.transparent : null,
             appBar: workspaceHeader(bounds.maxWidth, expanded, project),
             drawer: narrow && !fastIde
                 ? Drawer(
@@ -1365,22 +1426,27 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                       c.bot == null &&
                                                       c.group == null
                                                   ? welcome()
-                                                  : Chat(
-                                                      c,
-                                                      key: ValueKey(
-                                                        c.selection,
+                                                  : KeyedSubtree(
+                                                      key: conversationKey,
+                                                      child: Chat(
+                                                        c,
+                                                        key: ValueKey(
+                                                          c.selection,
+                                                        ),
+                                                        historyKey: historyKey,
+                                                        usage:
+                                                            contextKey ==
+                                                                c.selection
+                                                            ? usage
+                                                            : null,
+                                                        onCloseContext:
+                                                            toggleContext,
+                                                        onProject: startProject,
+                                                        onFiles: () =>
+                                                            side('文件'),
+                                                        onOpenFile:
+                                                            openChatFile,
                                                       ),
-                                                      historyKey: historyKey,
-                                                      usage:
-                                                          contextKey ==
-                                                              c.selection
-                                                          ? usage
-                                                          : null,
-                                                      onCloseContext:
-                                                          toggleContext,
-                                                      onProject: startProject,
-                                                      onFiles: () => side('文件'),
-                                                      onOpenFile: openChatFile,
                                                     ),
                                             ),
                                             if (project != null &&
@@ -1470,6 +1536,23 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                     ),
                                   ],
                                   if (project == null) const Spacer(),
+                                  if (!manage && u?.quota != null)
+                                    Flexible(
+                                      child: Align(
+                                        alignment: Alignment.centerRight,
+                                        child: RemoteQuota(
+                                          c,
+                                          onTick: contextKey == c.selection
+                                              ? () => setState(() {})
+                                              : null,
+                                          onOpen: () {
+                                            if (contextKey == c.selection) {
+                                              toggleContext();
+                                            }
+                                          },
+                                        ),
+                                      ),
+                                    ),
                                   if (usage != null && !manage)
                                     usageMeter(usage),
                                 ],

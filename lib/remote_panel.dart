@@ -880,7 +880,12 @@ class _PreviewState extends State<_Preview> {
       controller.document.replaceText(text);
       controller
         ..syncFromDocument(reveal: false)
-        ..detectIndentation();
+        ..detectIndentation()
+        ..onCopy = (text, start, end) {
+          if (current) {
+            _recordRemoteCode(widget.c, widget.path, start, end, text);
+          }
+        };
       revealSource();
     }
     return data;

@@ -24,6 +24,7 @@ String describe(Object error) => switch (error) {
     'badToken' => ui('二维码已失效，请重新显示二维码并复制链接'),
     'busy' => ui('对方正在处理其他请求，请稍后重试'),
     'notPairing' => ui('请先在对方电脑上显示配对二维码'),
+    'noDisplay' => ui('对方电脑没有可用显示器，请连接或唤醒显示器后重试。'),
     'rejected' => ui('对方拒绝了配对'),
     LinkErrors.notFound when message.startsWith('No agent ') => ui(
       '对方电脑上找不到此对话，请从侧栏重新选择。',
@@ -217,12 +218,41 @@ class LinkStore implements ColorThemeStorage {
   }
 }
 
-class ChatDraft {
-  // Each object replacement character holds an image or a remote file path.
+class ChatDraft extends ChangeNotifier {
   String text = '';
   final attachments = <Json>[];
   // After editing a queued message, resend before the first surviving successor.
   List<String> beforeIds = const [];
+  int? ref;
+  String? retryId;
+  bool sending = false;
+
+  // The editor may have been replaced while this request was in flight.
+  // Only its unchanged draft belongs to the receipt.
+  void finishSend(String? delivered) {
+    if (delivered != null && retryId == delivered) {
+      attachments.clear();
+      text = '';
+      ref = null;
+      retryId = null;
+      beforeIds = const [];
+    }
+    sending = false;
+    notifyListeners();
+  }
+
+  void restoreQueue(List<String> successors) {
+    retryId = null;
+    beforeIds = successors;
+    notifyListeners();
+  }
+}
+
+class _ModelSwitch {
+  _ModelSwitch(this.target);
+  final String target;
+  final ready = Completer<void>();
+  final done = Completer<void>();
 }
 
 class Controller extends ChangeNotifier {
@@ -281,11 +311,19 @@ class Controller extends ChangeNotifier {
   List<LinkChoice>? modelSettingsFor(String model) => _modelSettings[model];
   set update(LinkSessionUpdate? value) {
     if (value == null || value.session != _update?.session) {
-      _modelSettings.clear();
-      _cancelModelSwitch();
+      _resetModels();
     }
+    final previous = selectedModel;
     _update = value;
-    final model = _modelChoice?.selected;
+    final model = selectedModel;
+    if (_pendingFast case final pending?) {
+      final fast = value?.choices.where((ch) => ch.kind == 'fast').firstOrNull;
+      if (model != previous ||
+          fast == null ||
+          fast.selected != pending.selected) {
+        _pendingFast = null;
+      }
+    }
     if (value != null && model != null) {
       final pending = _modelSwitch;
       if (pending != null &&
@@ -295,7 +333,7 @@ class Controller extends ChangeNotifier {
       }
       _modelSettings[model] = [
         for (final choice in value.choices)
-          if ((choice.kind == 'context' || choice.kind == 'effort') &&
+          if (const {'context', 'effort', 'fast'}.contains(choice.kind) &&
               choice.options.isNotEmpty)
             choice,
       ];
@@ -305,13 +343,16 @@ class Controller extends ChangeNotifier {
   LinkChoice? get _modelChoice =>
       update?.choices.where((ch) => ch.kind == 'model').firstOrNull;
   String? get selectedModel => _modelChoice?.selected;
-  ({String target, Completer<void> ready})? _modelSwitch;
-  String? get switchingModel => _modelSwitch?.target;
+  _ModelSwitch? _modelSwitch, _queuedModel;
+  String? get switchingModel => (_queuedModel ?? _modelSwitch)?.target;
+  LinkChoice? _pendingFast;
 
-  void _cancelModelSwitch() {
-    final ready = _modelSwitch?.ready;
+  void _resetModels() {
+    _modelSettings.clear();
+    _pendingFast = null;
+    _queuedModel = null;
+    _modelSwitch?.done.complete();
     _modelSwitch = null;
-    if (ready != null && !ready.isCompleted) ready.complete();
   }
 
   List<Object?> items = [];
@@ -436,8 +477,7 @@ class Controller extends ChangeNotifier {
   }
 
   void _resetConnection({required bool clear, bool keepNode = false}) {
-    _cancelModelSwitch();
-    _modelSettings.clear();
+    _resetModels();
     recentText.clear();
     _epoch++;
     _retry?.cancel();
@@ -826,40 +866,74 @@ class Controller extends ChangeNotifier {
         _modelChoice?.options.any((o) => o.id == model) != true) {
       return;
     }
-    final switching = selectedModel != model;
-    if (!switching && setting != null && _modelSwitch != null) {
+    final previous = _modelSwitch;
+    if (switchingModel != null && setting != null) {
       throw ui('正在切换模型，请稍后再设置。');
     }
-    _cancelModelSwitch();
-    if (!switching && setting == null) {
-      await act(LinkMethods.choose, {'kind': 'model', 'option': model});
-      return;
-    }
-    if (switching) {
-      final token = _selection, origin = selection;
-      final pending = (target: model, ready: Completer<void>());
-      _modelSwitch = pending;
-      notifyListeners();
+    // Fast is a toggle, not an idempotent selection. A cached menu click
+    // requests the opposite of the state shown before the model switched.
+    final fastWasOn =
+        setting?.kind == 'fast' &&
+        modelSettingsFor(model)
+                ?.where((ch) => ch.kind == 'fast')
+                .firstOrNull
+                ?.selected ==
+            setting?.option.id;
+    if (previous != null || selectedModel != model) {
+      final origin = selection;
+      final pending = _ModelSwitch(model);
+      // The host coalesces session events. Keep just the latest intent, but
+      // don't issue A until B is confirmed: a pre-B snapshot also says A.
+      if (previous != null) {
+        _queuedModel = pending;
+        notifyListeners();
+        await previous.done.future;
+        if (_modelSwitch != pending) return;
+      } else {
+        _modelSwitch = pending;
+        notifyListeners();
+      }
+      bool current() =>
+          _modelSwitch == pending &&
+          online &&
+          origin == selection &&
+          update?.session == session;
       try {
-        await act(LinkMethods.choose, {'kind': 'model', 'option': model});
-        await pending.ready.future.timeout(
-          const Duration(seconds: 10),
-          onTimeout: () => throw ui('未收到模型切换确认，未应用设置。'),
-        );
-        if (_modelSwitch != pending ||
-            !online ||
-            token != _selection ||
-            origin != selection ||
-            update?.session != session ||
-            _modelChoice?.selected != model) {
+        if (!current() ||
+            _modelChoice?.options.any((o) => o.id == model) != true) {
+          return;
+        }
+        if (selectedModel != model) {
+          await Future.any<void>([
+            pending.done.future,
+            act(LinkMethods.choose, {
+              'kind': 'model',
+              'option': model,
+            }).then((_) => pending.ready.future),
+          ]).timeout(
+            const Duration(seconds: 10),
+            onTimeout: () {
+              if (current()) {
+                _queuedModel = null;
+                throw ui('未收到模型切换确认，未应用设置。');
+              }
+            },
+          );
+        }
+        if (!current() || _queuedModel != null || selectedModel != model) {
           return;
         }
       } finally {
         if (_modelSwitch == pending) {
-          _modelSwitch = null;
+          _modelSwitch = _queuedModel;
+          _queuedModel = null;
+          pending.done.complete();
           notifyListeners();
         }
       }
+    } else if (setting == null) {
+      await act(LinkMethods.choose, {'kind': 'model', 'option': model});
+      return;
     }
     if (setting == null) return;
     final (:kind, :option) = setting;
@@ -869,8 +943,18 @@ class Controller extends ChangeNotifier {
     if (actual == null || actual.caution && !option.caution) {
       throw ui('所选模型不支持该选项，请重新打开模型菜单查看可用设置。');
     }
-    if (choice?.selected != actual.id || kind == 'fast') {
+    final selected = choice?.selected == actual.id;
+    final toggle = kind == 'fast' && options.length == 1;
+    if (toggle ? _pendingFast != null || selected != fastWasOn : selected) {
+      return;
+    }
+    // RPC success doesn't mean the UI has caught up with the toggle yet.
+    if (toggle) _pendingFast = choice;
+    try {
       await act(LinkMethods.choose, {'kind': kind, 'option': actual.id});
+    } catch (_) {
+      if (identical(_pendingFast, choice)) _pendingFast = null;
+      rethrow;
     }
   }
 

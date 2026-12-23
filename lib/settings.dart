@@ -112,7 +112,9 @@ class _SettingsViewState extends State<SettingsView> {
               SizedBox(
                 width: _collapsed ? 44 : 240,
                 child: ColoredBox(
-                  color: AppColors.sidebarSurface,
+                  color: ThemeSurfaceStyle.current == null
+                      ? AppColors.sidebarSurface
+                      : Colors.transparent,
                   child: navigation(current, _collapsed, waiting),
                 ),
               ),

@@ -378,10 +378,14 @@ Widget _agentsBar(
             cursor: SystemMouseCursors.click,
             builder: (_, hovered) => GestureDetector(
               onTap: menu.open,
-              child: Container(
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.menuTrigger,
+                hovered: hovered,
+                selected: menu.isOpen,
+                borderRadius: BorderRadius.circular(4),
                 height: 20,
                 padding: const EdgeInsets.only(left: 6, right: 2),
-                decoration: BoxDecoration(
+                fallbackDecoration: BoxDecoration(
                   color: hovered || menu.isOpen
                       ? AppColors.hover
                       : Colors.transparent,

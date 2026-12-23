@@ -4,12 +4,15 @@ import 'dart:io';
 import 'package:bao_link/bao_link.dart';
 import 'package:baoclient/client.dart';
 import 'package:baoclient/main.dart';
+import 'package:baocode/chat/chat_word_wrap.dart';
 import 'package:baocode/chat/widgets/assistant_text.dart';
 import 'package:baocode/chat/widgets/image_thumbnails.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -71,6 +74,55 @@ Future<_GroupController> _showGroup(
 }
 
 void main() {
+  for (final (name, markdown) in [
+    ('code', '```text\nselectable sample\n```'),
+    (
+      'table',
+      '| Header | Other |\n| --- | --- |\n| selectable sample | data |',
+    ),
+  ]) {
+    testWidgets('group $name merges word wrap with selection actions', (
+      tester,
+    ) async {
+      addTearDown(ChatWordWrap.reset);
+      await _showGroup(tester, [
+        {'seq': 1, 'from': 'b', 'text': '<bot_say>$markdown</bot_say>'},
+      ]);
+      ChatWordWrap.set(true);
+      await tester.pumpAndSettle();
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.byWidgetPredicate(
+          (w) => w is RichText && w.text.toPlainText() == 'selectable sample',
+        ),
+      );
+      final word = paragraph
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 10),
+          )
+          .first
+          .toRect();
+      await tester.dragFrom(
+        paragraph.localToGlobal(word.centerLeft + const Offset(1, 0)),
+        Offset(word.width - 2, 0),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(
+        paragraph.localToGlobal(word.center),
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryButton,
+      );
+      await tester.pumpAndSettle();
+      for (final label in ['Copy', 'Select all', 'Quote', 'Word Wrap']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      await tester.tap(find.text('Word Wrap'));
+      await tester.pumpAndSettle();
+      expect(ChatWordWrap.on.value, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  }
+
   testWidgets('private bot typing follows desktop state and clears on idle', (
     tester,
   ) async {

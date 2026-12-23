@@ -2,7 +2,7 @@
 // Run with the Dart SDK before flutter pub get. Only Git is required.
 import 'dart:io';
 
-const revision = '8784ed654c97cc747cf82faa7c52162b200437c2';
+const revision = '52e189750f92e9db5377a81851cc86b50282a4f2';
 const remote = 'https://github.com/baocode-dev/baocode.git';
 
 void main() {
@@ -45,6 +45,7 @@ void main() {
   }
   git([
     'checkout',
+    '--no-overlay',
     revision,
     '--',
     'lib',

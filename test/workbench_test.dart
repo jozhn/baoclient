@@ -48,6 +48,10 @@ import 'package:baocode/ide/ide_command_center.dart';
 import 'package:baocode/workspace/open_in_editor_button.dart';
 import 'package:baocode/workspace/back_to_chat_button.dart';
 import 'package:baocode/theme/thickness_border.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart'
+    show OpticalControlSurface, OpticalRunningBorder;
+import 'package:baocode/theme/theme_surface_style.dart' show ThemeSurfaceStyle;
+import 'package:baocode/chat/chat_word_wrap.dart';
 import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -55,6 +59,7 @@ class TestController extends Controller {
   TestController(super.store);
   int draftsStarted = 0;
   Completer<void>? opening;
+  Completer<Json>? delivery;
   Json? edited, chosen, stopped;
   final queueCalls = <(String, Json)>[];
   bool cancelled = true;
@@ -65,9 +70,11 @@ class TestController extends Controller {
     if (method == LinkMethods.cancelQueued ||
         method == LinkMethods.moveQueued ||
         method == LinkMethods.sendQueuedNow ||
+        method == LinkMethods.sendGroup ||
         method == LinkMethods.send) {
       queueCalls.add((method, params));
-      if (method == LinkMethods.send) {
+      if (method == LinkMethods.send || method == LinkMethods.sendGroup) {
+        if (delivery case final pending?) return pending.future;
         return {'session': session, 'turn': 'new'};
       }
       return {'cancelled': cancelled};
@@ -145,6 +152,7 @@ class TestController extends Controller {
       draftsStarted++;
       return {'session': 'new-$draftsStarted'};
     }
+    if (method == LinkMethods.openGroup) return {'messages': []};
     if (method == LinkMethods.open) {
       if (opening case final pending?) await pending.future;
       update = LinkSessionUpdate.fromJson({
@@ -197,6 +205,17 @@ void main() {
       ],
     });
     expect(stats!.limits.map((w) => w.utilization), [.12, .58]);
+    final partial = planUsage({
+      'accounts': [
+        {
+          'windows': [
+            {'left': 0, 'minutes': 300, 'resets': 1},
+            {'left': 42, 'minutes': 10080},
+          ],
+        },
+      ],
+    });
+    expect(partial!.limits.single.utilization, .58);
   });
   testWidgets('new chat shortcut accepts typing without clicking the input', (
     tester,
@@ -253,6 +272,167 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  for (final revised in [true, false]) {
+    testWidgets(
+      'late delivery after reopening a ${revised ? 'revised' : 'matching'} draft',
+      (tester) async {
+        final c = TestController(
+          LinkStore(File('unused'), LinkIdentity.generate()),
+        );
+        addTearDown(c.dispose);
+        await tester.runAsync(WorkbenchThemeService.instance.initialize);
+        await tester.pumpWidget(BaoApp(c, discover: false));
+        c.device = c.store.key.id;
+        c.online = true;
+        c.state = LinkState.fromJson({
+          'projects': [
+            {'id': 'p', 'name': 'Project', 'path': '/demo'},
+          ],
+        });
+        Future<void> open(String id) async {
+          await c.open(id, 'p');
+          await tester.pumpAndSettle();
+        }
+
+        await open('one');
+        final field = find.byType(TextField).last;
+        final draft = c.drafts[c.selection]!;
+        final delivery = c.delivery = Completer<Json>();
+        await tester.enterText(field, 'first');
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(tester.widget<TextField>(field).readOnly, isTrue);
+        await open('two');
+        await open('one');
+        await tester.showKeyboard(field);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        expect(c.queueCalls, hasLength(1));
+        if (revised) {
+          await tester.enterText(field, 'second @lib');
+          await tester.pump(const Duration(milliseconds: 250));
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(draft.attachments.single['path'], 'lib/command_search.dart');
+        }
+        c.delivery = null;
+        delivery.complete({'session': 'one'});
+        await tester.pumpAndSettle();
+        expect(draft.sending, isFalse);
+        expect(draft.text, revised ? 'second \uFFFC ' : '');
+        expect(tester.widget<TextField>(field).controller!.text, draft.text);
+        if (revised) {
+          await open('two');
+          await open('one');
+          await tester.showKeyboard(field);
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(c.queueCalls, hasLength(2));
+          final next = c.queueCalls.last.$2;
+          expect(next['text'], 'second @lib/command_search.dart');
+          expect(next['mentions'], ['lib/command_search.dart']);
+          expect(next['id'], isNot(c.queueCalls.first.$2['id']));
+        }
+        expect(draft.attachments, isEmpty);
+        expect(draft.text, isEmpty);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets('optical chat theme keeps the draft and toggles chat wrapping', (
+    tester,
+  ) async {
+    final c = TestController(
+      LinkStore(File('unused'), LinkIdentity.generate()),
+    );
+    addTearDown(c.dispose);
+    final themes = WorkbenchThemeService.instance;
+    await tester.runAsync(themes.initialize);
+    await tester.pumpWidget(BaoApp(c, discover: false));
+    c.device = c.store.key.id;
+    c.online = true;
+    c.target = const DeviceInfo(
+      name: 'Test',
+      kind: 'windows',
+      system: 'Windows',
+    );
+    c.state = LinkState.fromJson({
+      'projects': [
+        {'id': 'p', 'name': 'Project'},
+      ],
+    });
+    await c.open('s', 'p');
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField).last;
+    final original = tester.state(find.byType(Chat));
+    final delivery = c.delivery = Completer<Json>();
+    await tester.enterText(field, 'draft');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.runAsync(() => themes.setColorTheme('Obsidian Indigo'));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(Chat)), same(original));
+    expect(tester.widget<TextField>(field).readOnly, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(c.queueCalls, hasLength(1));
+    c.delivery = null;
+    delivery.completeError(StateError('delayed failure'));
+    await tester.pump();
+    notices.clearAll();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).readOnly, isFalse);
+    expect(ThemeSurfaceStyle.current, isNotNull);
+    expect(find.byType(OpticalRunningBorder), findsOneWidget);
+    expect(find.text('draft'), findsOneWidget);
+    final initial = ChatWordWrap.on.value;
+    await tester.tap(find.text('查看').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('自动换行'));
+    await tester.pumpAndSettle();
+    expect(ChatWordWrap.on.value, !initial);
+    ChatWordWrap.set(initial);
+    await tester.runAsync(() => themes.setColorTheme('Bao Light'));
+    await tester.pumpAndSettle();
+    expect(find.byType(OpticalRunningBorder), findsNothing);
+    expect(find.text('draft'), findsOneWidget);
+    await tester.showKeyboard(field);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(c.queueCalls, hasLength(2));
+    expect(c.queueCalls.last.$2['id'], c.queueCalls.first.$2['id']);
+    expect(c.drafts[c.selection]!.text, isEmpty);
+
+    c.state = LinkState.fromJson({
+      'groups': [
+        {'id': 'g', 'name': 'Team'},
+      ],
+    });
+    await c.openGroup('g');
+    c.messages[1] = LinkGroupMessage.fromJson({
+      'seq': 1,
+      'from': linkGroupUser,
+      'text': 'quoted',
+    });
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Codicons.reply));
+    await tester.pumpAndSettle();
+    expect(find.text('↪ quoted'), findsOneWidget);
+    await tester.enterText(field, 'reply');
+    await tester.runAsync(() => themes.setColorTheme('Obsidian Indigo'));
+    await tester.pumpAndSettle();
+    expect(find.text('↪ quoted'), findsOneWidget);
+    await tester.showKeyboard(field);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(c.queueCalls.last.$1, LinkMethods.sendGroup);
+    expect(c.queueCalls.last.$2['ref'], 1);
+    expect(find.text('↪ quoted'), findsNothing);
+    await tester.runAsync(() => themes.setColorTheme('Bao Light'));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('title bar navigates visited chats and keeps the remote draft', (
     tester,
   ) async {
@@ -293,7 +473,7 @@ void main() {
       of: center,
       matching: find.byIcon(Codicons.arrowRight),
     );
-    final state = tester.widget<IdeCommandCenter>(center).navigation;
+    final state = tester.widget<IdeCommandCenter>(center).navigation!;
     expect(state.value, (back: false, forward: false));
     await tester.enterText(find.byType(TextField).last, 'unsent');
     await tester.tap(find.byKey(const ValueKey('session-two')));
@@ -1420,7 +1600,7 @@ void main() {
       final pill = find
           .descendant(
             of: find.byType(ReplySuggestionBar),
-            matching: find.byType(AnimatedContainer),
+            matching: find.byType(OpticalControlSurface),
           )
           .first;
       expect(tester.getTopLeft(pill).dx, closeTo(left, 0.1));
@@ -1723,27 +1903,33 @@ void main() {
     final button = find
         .ancestor(of: newChatRow, matching: find.byType(AnimatedContainer))
         .first;
-    AnimatedContainer newChatCard() => tester.widget<AnimatedContainer>(button);
-    final idle = newChatCard().decoration! as ThicknessBorderDecoration;
+    ThicknessBorderDecoration newChatSurface() =>
+        (tester.widget<AnimatedContainer>(button).child! as Container)
+                .decoration!
+            as ThicknessBorderDecoration;
+    final idle = newChatSurface();
     expect(tester.getSize(chatIcon), const Size.square(16));
     expect(tester.getSize(button).height, 30);
-    expect(newChatCard().duration, const Duration(milliseconds: 120));
+    expect(
+      tester.widget<AnimatedContainer>(button).duration,
+      const Duration(milliseconds: 120),
+    );
     final position = tester.getTopLeft(chatIcon);
     final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await pointer.addPointer(location: tester.getCenter(newChat));
     await tester.pumpAndSettle();
-    final hovered = newChatCard().decoration! as ThicknessBorderDecoration;
+    final hovered = newChatSurface();
     expect(hovered.color, isNot(idle.color));
     await shot('new-chat-hover');
     await pointer.down(tester.getCenter(newChat));
     await tester.pump(const Duration(milliseconds: 150));
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(chatIcon).dy, closeTo(position.dy + 0.5, 0.01));
-    expect(newChatCard().decoration, hovered);
+    expect(newChatSurface(), hovered);
     await pointer.cancel();
     await pointer.removePointer();
     await tester.pumpAndSettle();
-    expect(newChatCard().decoration, idle);
+    expect(newChatSurface(), idle);
     final center = find.byType(IdeCommandCenter);
     expect(center, findsOneWidget);
     expect(tester.getSize(center).width, 432);
@@ -1838,6 +2024,7 @@ void main() {
       find.descendant(of: page, matching: find.byType(EditableText)),
       'costs',
     );
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpAndSettle();
     expect(find.text('baocode-stash'), findsNothing);
     await tester.enterText(

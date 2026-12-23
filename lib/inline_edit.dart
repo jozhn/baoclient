@@ -103,7 +103,7 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
       await c.call(LinkMethods.cancelPolishPrompt, {'id': id});
       return;
     }
-    if (draft.input.message.trim().isEmpty) return;
+    if (draft.input.message.text.trim().isEmpty) return;
     final text = draft.input.polishText;
     final request = encodeKey(randomBytes(12));
     setState(() => polishing = request);
@@ -131,9 +131,8 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
         c.update?.live == true) {
       return;
     }
-    final text = draft.input.message.trimRight();
+    final (:text, :mentions) = draft.input.message;
     final images = draft.input.images;
-    final mentions = draft.input.mentions;
     if (text.trim().isEmpty && images.isEmpty) return;
     final stale = zh
         ? '此消息已变化，请重新打开编辑。'
@@ -167,8 +166,14 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
     }
   });
   @override
-  Widget build(BuildContext context) =>
-      _ComposerDrop(paste: paste, child: editor(context));
+  Widget build(BuildContext context) => _ComposerDrop(
+    paste: paste,
+    child: ChatComposerState.composerSurface(
+      focused: true,
+      running: false,
+      box: editor(context),
+    ),
+  );
 
   Widget editor(BuildContext context) {
     final blocked =
@@ -190,11 +195,17 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
       },
       child: Container(
         padding: const EdgeInsets.fromLTRB(7, 10, 7, 6),
-        decoration: BoxDecoration(
-          color: AppColors.bubbleFill,
-          borderRadius: BorderRadius.circular(UserMessageEditMorph.radius),
-          border: Border.all(color: AppColors.bubbleBorder(focused: true)),
-        ),
+        decoration: ThemeSurfaceStyle.current != null
+            ? null
+            : BoxDecoration(
+                color: AppColors.bubbleFill,
+                borderRadius: BorderRadius.circular(
+                  UserMessageEditMorph.radius,
+                ),
+                border: Border.all(
+                  color: AppColors.bubbleBorder(focused: true),
+                ),
+              ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,7 +217,7 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                 ),
                 padding: const EdgeInsets.symmetric(horizontal: 5),
                 child: paste.field(
-                  TextField(
+                  (changed) => TextField(
                     key: const ValueKey('edit-sent-text'),
                     contextMenuBuilder: paste.menu,
                     controller: draft.input,
@@ -215,6 +226,7 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                     readOnly: busy,
                     onChanged: (_) {
                       if (review != null) setState(() => review = null);
+                      changed();
                     },
                     minLines: 2,
                     maxLines: null,
@@ -230,6 +242,7 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                       contentPadding: EdgeInsets.only(bottom: 8),
                     ),
                   ),
+                  tapRegion: widget.tapRegion,
                 ),
               ),
             ),
