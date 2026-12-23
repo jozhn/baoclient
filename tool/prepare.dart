@@ -52,6 +52,8 @@ void main() {
     'packages',
     'windows/runner/clipboard_images.cpp',
     'windows/runner/clipboard_images.h',
+    'windows/runner/drop_target.cpp',
+    'windows/runner/drop_target.h',
     'pubspec.yaml',
     'LICENSE',
   ]);

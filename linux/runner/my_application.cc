@@ -90,14 +90,40 @@ static void append_image(FlValue* images, const guint8* bytes, size_t size,
   fl_value_append_take(images, image);
 }
 
+// Never treat text, network URLs or file://other-host/... as local files.
+static gchar* local_path(const gchar* uri) {
+  g_autofree gchar* host = nullptr;
+  gchar* path = g_filename_from_uri(uri, &host, nullptr);
+  if (path && ((host && *host && g_ascii_strcasecmp(host, "localhost")) ||
+               !g_utf8_validate(path, -1, nullptr))) {
+    g_free(path);
+    return nullptr;
+  }
+  return path;
+}
+
+static FlValue* file_list(gchar** uris) {
+  FlValue* files = fl_value_new_list();
+  for (; uris && *uris; ++uris) {
+    g_autofree gchar* path = local_path(*uris);
+    struct stat info;
+    if (!path || stat(path, &info) ||
+        !(S_ISREG(info.st_mode) || S_ISDIR(info.st_mode))) continue;
+    FlValue* file = fl_value_new_map();
+    fl_value_set_string_take(file, "path", fl_value_new_string(path));
+    fl_value_set_string_take(file, "directory", fl_value_new_bool(S_ISDIR(info.st_mode)));
+    fl_value_append_take(files, file);
+  }
+  return files;
+}
+
 // Only file-manager targets may identify files. Check the header before
 // allocating the payload, even for files whose names look like images.
 static bool read_image_files(gchar** uris, FlValue* images) {
   size_t remaining = 32 * 1024 * 1024;
   for (; uris && *uris; ++uris) {
-    g_autofree gchar* host = nullptr;
-    g_autofree gchar* path = g_filename_from_uri(*uris, &host, nullptr);
-    if (!path || (host && *host && g_ascii_strcasecmp(host, "localhost"))) continue;
+    g_autofree gchar* path = local_path(*uris);
+    if (!path) continue;
     struct stat info;
     if (stat(path, &info) || !S_ISREG(info.st_mode) || info.st_size < 12) continue;
     FILE* file = fopen(path, "rb");
@@ -127,7 +153,26 @@ static bool read_image_files(gchar** uris, FlValue* images) {
   return true;
 }
 
-static void pasteboard_call(FlMethodCall* call, bool probe) {
+// GNOME adds a leading copy/cut line. It is not a URI, so local_path
+// skips it; pasting a reference never consumes a cut operation.
+static gchar** selection_uris(GtkSelectionData* selection) {
+  if (!selection) return nullptr;
+  gint length = 0;
+  const auto* data = gtk_selection_data_get_data_with_length(selection, &length);
+  if (!data || length <= 0 || length > 1024 * 1024) return nullptr;
+  g_autofree gchar* list = g_strndup(reinterpret_cast<const char*>(data), length);
+  return g_uri_list_extract_uris(list);
+}
+
+static gchar** clipboard_uris(GtkClipboard* clipboard, GdkAtom target) {
+  GtkSelectionData* selection = gtk_clipboard_wait_for_contents(clipboard, target);
+  gchar** uris = selection_uris(selection);
+  if (selection) gtk_selection_data_free(selection);
+  return uris;
+}
+
+static void pasteboard_call(FlMethodCall* call) {
+  const char* method = fl_method_call_get_name(call);
   GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
   g_autofree GdkAtom* targets = nullptr;
   gint count = 0;
@@ -139,7 +184,8 @@ static void pasteboard_call(FlMethodCall* call, bool probe) {
     return false;
   };
   GdkAtom gnome = gdk_atom_intern_static_string("x-special/gnome-copied-files");
-  const bool files = has(gdk_atom_intern_static_string("text/uri-list"));
+  GdkAtom uri_list = gdk_atom_intern_static_string("text/uri-list");
+  const bool files = has(uri_list) || has(gnome);
   const bool text = count && gtk_targets_include_text(targets, count);
   GdkAtom image = GDK_NONE;
   for (const char* mime : {"image/gif", "image/webp", "image/png", "image/jpeg"}) {
@@ -149,27 +195,24 @@ static void pasteboard_call(FlMethodCall* call, bool probe) {
       break;
     }
   }
-  if (probe) {
-    g_autoptr(FlValue) answer = fl_value_new_bool(text || files || has(gnome) || image != GDK_NONE);
+  if (!strcmp(method, "canPaste")) {
+    g_autoptr(FlValue) answer = fl_value_new_bool(text || files || image != GDK_NONE);
     fl_method_call_respond_success(call, answer, nullptr);
+    return;
+  }
+  g_auto(GStrv) uris = has(uri_list) ? gtk_clipboard_wait_for_uris(clipboard) : nullptr;
+  if ((!uris || !*uris) && has(gnome)) {
+    g_strfreev(uris);
+    uris = clipboard_uris(clipboard, gnome);
+  }
+  if (!strcmp(method, "readPasteboardFiles")) {
+    g_autoptr(FlValue) result = file_list(uris);
+    fl_method_call_respond_success(call, result, nullptr);
     return;
   }
   g_autoptr(FlValue) images = fl_value_new_list();
   bool ok = true;
-  if (files || has(gnome)) {
-    g_auto(GStrv) uris = files ? gtk_clipboard_wait_for_uris(clipboard) : nullptr;
-    if (!uris && has(gnome)) {
-      GtkSelectionData* selection = gtk_clipboard_wait_for_contents(clipboard, gnome);
-      if (selection) {
-        gint length = 0;
-        const auto* data = gtk_selection_data_get_data_with_length(selection, &length);
-        if (data && length > 0 && length <= 1024 * 1024) {
-          g_autofree gchar* list = g_strndup(reinterpret_cast<const char*>(data), length);
-          uris = g_uri_list_extract_uris(list);
-        }
-        gtk_selection_data_free(selection);
-      }
-    }
+  if (files) {
     ok = read_image_files(uris, images);
   } else if (!text && image != GDK_NONE) {
     // A spreadsheet selection can also advertise a rendered image.
@@ -327,8 +370,9 @@ static void window_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     show_context_menu(GTK_APPLICATION(data), call);
     return;
   }
-  if (!strcmp(method, "canPaste") || !strcmp(method, "readPasteboardImages")) {
-    pasteboard_call(call, !strcmp(method, "canPaste"));
+  if (!strcmp(method, "canPaste") || !strcmp(method, "readPasteboardFiles") ||
+      !strcmp(method, "readPasteboardImages")) {
+    pasteboard_call(call);
     return;
   }
   if (strcmp(fl_method_call_get_name(call), "writePasteboardImage") == 0) {
@@ -399,6 +443,91 @@ static void setup_tray(MyApplication* self, GtkWindow* window, FlDartProject* pr
   g_signal_connect(window, "delete-event", G_CALLBACK(close_to_tray), self);
 }
 G_GNUC_END_IGNORE_DEPRECATIONS
+
+// GTK reports positions in the view's logical pixels. Ask Dart which region
+// is under the pointer; fetch the selection only once the user lets go.
+struct DragReply {
+  GdkDragContext* context;
+  guint time;
+  bool drop;
+};
+
+static void drag_reply(GObject* source, GAsyncResult* result, gpointer data) {
+  auto* reply = static_cast<DragReply*>(data);
+  g_autoptr(FlMethodResponse) response = fl_method_channel_invoke_method_finish(
+      FL_METHOD_CHANNEL(source), result, nullptr);
+  FlValue* value = FL_IS_METHOD_SUCCESS_RESPONSE(response)
+      ? fl_method_success_response_get_result(FL_METHOD_SUCCESS_RESPONSE(response))
+      : nullptr;
+  const bool accepted = value && fl_value_get_type(value) == FL_VALUE_TYPE_BOOL &&
+                        fl_value_get_bool(value);
+  auto* context = reply->context;
+  if (reply->drop) {
+    gtk_drag_finish(context, accepted, FALSE, reply->time);
+  } else if (g_object_get_data(G_OBJECT(context), "bao-motion") == reply) {
+    // Ignore answers overtaken by another motion, a leave or a drop.
+    g_object_set_data(G_OBJECT(context), "bao-motion", nullptr);
+    gdk_drag_status(context, accepted ? GDK_ACTION_COPY : GdkDragAction(0), reply->time);
+  }
+  g_object_unref(context);
+  delete reply;
+}
+
+static void send_drag(FlMethodChannel* channel, GdkDragContext* context,
+                      gint x, gint y, guint time, FlValue* files) {
+  const bool drop = files != nullptr;
+  auto* reply = new DragReply{GDK_DRAG_CONTEXT(g_object_ref(context)), time, drop};
+  g_object_set_data(G_OBJECT(context), "bao-motion", drop ? nullptr : reply);
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "x", fl_value_new_int(x));
+  fl_value_set_string_take(args, "y", fl_value_new_int(y));
+  fl_value_set_string_take(args, "files", drop ? files : fl_value_new_list());
+  fl_method_channel_invoke_method(channel, drop ? "drop" : "dragUpdate", args,
+                                  nullptr, drag_reply, reply);
+}
+
+static gboolean drag_motion(GtkWidget* view, GdkDragContext* context, gint x,
+                            gint y, guint time, FlMethodChannel* channel) {
+  if (!(gdk_drag_context_get_actions(context) & GDK_ACTION_COPY) ||
+      gtk_drag_dest_find_target(view, context, nullptr) == GDK_NONE) return FALSE;
+  send_drag(channel, context, x, y, time, nullptr);
+  return TRUE;
+}
+
+static void drag_leave(GtkWidget*, GdkDragContext* context, guint, FlMethodChannel* channel) {
+  g_object_set_data(G_OBJECT(context), "bao-motion", nullptr);
+  fl_method_channel_invoke_method(channel, "dragExit", nullptr, nullptr, nullptr, nullptr);
+}
+
+static gboolean drag_drop(GtkWidget* view, GdkDragContext* context, gint, gint,
+                          guint time, gpointer) {
+  GdkAtom target = gtk_drag_dest_find_target(view, context, nullptr);
+  if (target == GDK_NONE || !(gdk_drag_context_get_actions(context) & GDK_ACTION_COPY)) {
+    return FALSE;
+  }
+  gtk_drag_get_data(view, context, target, time);
+  return TRUE;
+}
+
+static void drag_received(GtkWidget*, GdkDragContext* context, gint x, gint y,
+                          GtkSelectionData* selection, guint, guint time,
+                          FlMethodChannel* channel) {
+  g_auto(GStrv) uris = selection_uris(selection);
+  send_drag(channel, context, x, y, time, file_list(uris));
+}
+
+static void setup_file_drop(FlView* view, FlMethodCodec* codec) {
+  auto* channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)), "baocode/drop", codec);
+  g_object_set_data_full(G_OBJECT(view), "bao-drop", channel, g_object_unref);
+  // No GTK_DEST_DEFAULT_DROP: only Dart's answer can finish the drop.
+  gtk_drag_dest_set(GTK_WIDGET(view), GtkDestDefaults(0), nullptr, 0, GDK_ACTION_COPY);
+  gtk_drag_dest_add_uri_targets(GTK_WIDGET(view));
+  g_signal_connect(view, "drag-motion", G_CALLBACK(drag_motion), channel);
+  g_signal_connect(view, "drag-leave", G_CALLBACK(drag_leave), channel);
+  g_signal_connect(view, "drag-drop", G_CALLBACK(drag_drop), channel);
+  g_signal_connect(view, "drag-data-received", G_CALLBACK(drag_received), channel);
+}
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -471,6 +600,7 @@ static void my_application_activate(GApplication* application) {
       FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(self->window_channel, window_call,
                                             self, nullptr);
+  setup_file_drop(view, FL_METHOD_CODEC(codec));
   setup_tray(self, window, project);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));

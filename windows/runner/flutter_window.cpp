@@ -6,6 +6,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include "clipboard_images.h"
+#include "drop_target.h"
 #include <cstring>
 #include <windowsx.h>
 #include <shellapi.h>
@@ -416,6 +417,10 @@ bool FlutterWindow::OnCreate() {
       result->Success(Value(ClipboardHasContent()));
       return;
     }
+    if (call.method_name() == "readPasteboardFiles") {
+      result->Success(Value(FileEntries(ClipboardFilePaths())));
+      return;
+    }
     if (call.method_name() == "readPasteboardImages") {
       flutter::EncodableList images;
       size_t total = 0;
@@ -549,8 +554,15 @@ bool FlutterWindow::OnCreate() {
       result->Error("write", "Cannot store baoclient identity");
     }
   });
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
-  SetWindowSubclass(flutter_controller_->view()->GetNativeWindow(), ViewProc, 1,
+  const HWND view = flutter_controller_->view()->GetNativeWindow();
+  SetChildContent(view);
+  auto* target = new DropTarget(flutter_controller_->engine()->messenger(), view);
+  if (SUCCEEDED(::RegisterDragDrop(view, target))) {
+    drop_target_ = target;
+  } else {
+    target->Release();
+  }
+  SetWindowSubclass(view, ViewProc, 1,
                     reinterpret_cast<DWORD_PTR>(&screen_caption_));
   EnsureTray(GetHandle());
   SetTimer(GetHandle(), kTrayCheck, 15000, nullptr);
@@ -568,6 +580,12 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (drop_target_) {
+    ::RevokeDragDrop(flutter_controller_->view()->GetNativeWindow());
+    drop_target_->Detach();
+    drop_target_->Release();
+    drop_target_ = nullptr;
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

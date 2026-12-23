@@ -23,6 +23,13 @@ const _english = <String, String>{
   '局域网发现已关闭，可在安全设置中打开': 'Nearby discovery is off. Enable it in Security.',
   '局域网发现不可用，请使用配对链接': 'Discovery unavailable. Use a pairing link.',
   '上下文用量': 'Context usage',
+  '切换并查看设置': 'Switch and view settings',
+  '正在切换模型…': 'Switching model…',
+  '此模型没有可调整的设置。': 'No settings are available for this model.',
+  '正在切换模型，请稍后再设置。': 'The model is switching. Try again in a moment.',
+  '未收到模型切换确认，未应用设置。':
+      'The host did not confirm the model switch. No setting was applied.',
+  '所选模型不支持该选项，请重新打开模型菜单查看可用设置。': 'This option is unavailable for the selected model. Reopen the model menu to see its settings.',
   '新对话': 'New Chat',
   '打开项目': 'Open Project',
   '项目文件': 'Project files',
@@ -137,6 +144,12 @@ const _english = <String, String>{
   '无法读取剪贴板图片，请重新复制后再试。':
       'Could not read the clipboard image. Copy it again and retry.',
   '上传': 'Upload',
+  '暂不支持上传文件夹，请选择其中的文件。': 'Folder uploads are not supported. Select files inside the folder instead.',
+  '请选择可读取的本地文件。': 'Select a readable local file.',
+  '文件上传失败，请重试。': 'File upload failed. Try again.',
+  '正在上传文件…': 'Uploading files…',
+  '无法读取剪贴板文件，请重新复制后再试。':
+      'Could not read the clipboard files. Copy them again and retry.',
   '开始执行计划': 'Start plan',
   '正在加载对话…': 'Loading chat…',
   '开始新对话': 'Start a new chat',

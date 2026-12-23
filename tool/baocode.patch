@@ -517,7 +517,19 @@ diff --git a/lib/chat/chat_session.dart b/lib/chat/chat_session.dart
 index 7606507..886f62e 100644
 --- a/lib/chat/chat_session.dart
 +++ b/lib/chat/chat_session.dart
-@@ -136,7 +136,7 @@ class ModelSettingChoice {
+@@ -103,3 +103,4 @@ class ModelSettingChoice {
+     required this.onSelected,
+     this.toggle = false,
++    this.keepOpen = false,
+   });
+@@ -118,4 +119,5 @@ class ModelSettingChoice {
+   /// leaves the menu open (see [ComposerPicker]).
+   final bool toggle;
+-
++  final bool keepOpen;
++
+   /// Picks the option, and the model with it.
+@@ -136,7 +138,7 @@ class ModelSettingChoice {
  /// waiting, the model in effect) is projected from those or read from the
  /// kernel. The UI reaches what the kernel can do through the facets here,
  /// null when the kernel does not declare it.
@@ -583,7 +595,26 @@ diff --git a/lib/chat/composer/composer_picker.dart b/lib/chat/composer/composer
 +import '../../ide/ide_input.dart' show ideInputMenu;
  import '../../ide/ide_menu.dart' show IdeMenuColors;
  import '../../ide/ide_switch.dart';
-@@ -1399,5 +1400,9 @@
+@@ -487,4 +488,6 @@
+   List<ModelSettingChoice> _settingsFor(int index) =>
+-      _settings[index] ??= _settingsOfOption(widget.options[index]);
+-
++      index >= widget.options.length
++          ? const []
++          : (_settings[index] ??= _settingsOfOption(widget.options[index]));
++
+   /// [option]'s settings; its submenu, as settings of the menu's own kind,
+@@ -527,3 +530,3 @@
+   void _selectSetting(ModelSettingChoice setting, KernelOption option) {
+-    if (setting.toggle) return setting.onSelected(option);
++    if (setting.toggle || setting.keepOpen) return setting.onSelected(option);
+     _setOpen(false);
+@@ -1193,3 +1196,3 @@
+       builder: (context, shown, menu) => FloatingLayer(
+-        visible: shown != null,
++        visible: shown != null && _settingsFor(shown).isNotEmpty,
+         placement: (side: FloatingSide.right, align: FloatingAlign.start),
+@@ -1399,5 +1402,9 @@
                      label: placeholder,
                      textField: true,
 -                    child: EditableText(
@@ -2137,6 +2168,37 @@ diff --git a/lib/ide/ide_dialog.dart b/lib/ide/ide_dialog.dart
 +                          contextMenuBuilder: ideInputMenu,
                            style: TextStyle(
                              fontSize: 12.5,
+diff --git a/windows/runner/drop_target.cpp b/windows/runner/drop_target.cpp
+--- a/windows/runner/drop_target.cpp
++++ b/windows/runner/drop_target.cpp
+@@ -47,3 +47,7 @@
+   for (const std::wstring& path : paths) {
++    // Do not query network shares or device paths from clipboard/drop data.
++    if (path.size() < 3 || path[1] != L':' ||
++        (path[2] != L'\\' && path[2] != L'/') ||
++        path.find(L':', 2) != std::wstring::npos) continue;
+     entries.push_back(FileEntry(path));
+   }
+@@ -130,3 +134,3 @@
+   has_files_ = !files.empty();
+-  *accepting_ = false;
++  accepting_ = std::make_shared<bool>(false);
+   if (has_files_) {
+@@ -137,3 +141,3 @@
+   }
+-  *effect = Effect();
++  *effect &= Effect();
+   if (helper_ != nullptr) {
+@@ -152,3 +156,3 @@
+   }
+-  *effect = Effect();
++  *effect &= Effect();
+   if (helper_ != nullptr) {
+@@ -175,3 +179,3 @@
+   const std::vector<std::wstring> files = FilesIn(data);
+-  const bool taken = !files.empty() && *accepting_;
++  const bool taken = !files.empty() && (*effect & Effect()) != 0;
+   if (channel_ != nullptr) {
 diff --git a/windows/runner/clipboard_images.cpp b/windows/runner/clipboard_images.cpp
 --- a/windows/runner/clipboard_images.cpp
 +++ b/windows/runner/clipboard_images.cpp

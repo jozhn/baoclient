@@ -86,44 +86,105 @@ class RemoteChoices extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final selection = c.selection;
+    const settingsKeys = ['context', 'effort', 'fast'];
     final choices = {
       for (final ch in c.update?.choices ?? <LinkChoice>[])
         if (ch.options.isNotEmpty) ch.kind: ch,
     };
-    void choose(String kind, KernelOption o) => guard(() async {
-      if (o.caution &&
-          !await confirm(
-            context,
-            o.label,
-            o.description,
-            Localizations.localeOf(context).languageCode == 'zh'
-                ? '继续'
-                : 'Continue',
-          )) {
-        return;
+    void choose(
+      String kind,
+      KernelOption o, {
+      KernelOption? target,
+      bool inspect = false,
+    }) => guard(() async {
+      bool current() => context.mounted && c.selection == selection && c.online;
+      for (final option in [
+        if (target != null && target.id != choices['model']?.selected) target,
+        o,
+      ]) {
+        if (!current()) return;
+        if (option.caution &&
+            !await confirm(
+              context,
+              option.label,
+              option.description,
+              Localizations.localeOf(context).languageCode == 'zh'
+                  ? '继续'
+                  : 'Continue',
+            )) {
+          return;
+        }
       }
-      if (!context.mounted || c.selection != selection) return;
-      await c.act(LinkMethods.choose, {'kind': kind, 'option': o.id});
+      if (!current()) return;
+      if (target != null) {
+        await c.chooseModel(
+          target.id,
+          setting: (
+            kind: kind,
+            option: LinkOption(id: o.id, label: o.label, caution: o.caution),
+          ),
+        );
+      } else if (kind == 'model') {
+        if (c.switchingModel == o.id) return;
+        await c.chooseModel(o.id);
+        if (inspect &&
+            current() &&
+            c.selectedModel == o.id &&
+            !c.update!.choices.any(
+              (ch) => settingsKeys.contains(ch.kind) && ch.options.isNotEmpty,
+            )) {
+          toast(ui('此模型没有可调整的设置。'));
+        }
+      } else {
+        await c.act(LinkMethods.choose, {'kind': kind, 'option': o.id});
+      }
     });
     List<KernelOption> optionsFor(LinkChoice ch) => [
       for (final o in ch.options) option(context, ch.kind, o),
     ];
-    ModelSettingChoice setting(LinkChoice ch) {
+    ModelSettingChoice setting(KernelOption model, LinkChoice ch) {
       final options = optionsFor(ch);
       return ModelSettingChoice(
         kind: KernelChoiceKind.values.byName(ch.kind),
         options: options,
         selected: options.where((o) => o.id == ch.selected).firstOrNull,
         toggle: ch.kind == 'fast' && options.length == 1,
-        onSelected: (o) => choose(ch.kind, o),
+        onSelected: (o) => choose(ch.kind, o, target: model),
       );
     }
 
-    const settingsKeys = ['context', 'effort', 'fast'];
-    final settings = [
-      for (final k in settingsKeys)
-        if (choices[k] case final ch?) setting(ch),
-    ];
+    final settings = [for (final k in settingsKeys) ?choices[k]];
+    List<ModelSettingChoice> settingsFor(KernelOption model) {
+      final offered = model.id == choices['model']?.selected
+          ? settings
+          : c.modelSettingsFor(model.id);
+      final loading = c.switchingModel == model.id;
+      if (offered != null && !loading) {
+        return [for (final ch in offered) setting(model, ch)];
+      }
+
+      // Link cannot inspect an inactive model. Only an explicit click may
+      // switch it; the same open submenu then shows the host's actual list.
+      return [
+        ModelSettingChoice(
+          kind: null,
+          keepOpen: true,
+          options: [
+            KernelOption(
+              'inspect',
+              ui(loading ? '正在切换模型…' : '切换并查看设置'),
+              Codicons.settingsGear,
+              '',
+            ),
+          ],
+          selected: null,
+          onSelected: (_) {
+            if (!loading) choose('model', model, inspect: true);
+          },
+        ),
+      ];
+    }
+
     Widget picker(LinkChoice ch) {
       final options = optionsFor(ch);
       final selected =
@@ -185,7 +246,7 @@ class RemoteChoices extends StatelessWidget {
           ?selected.group?.label,
         selected.label,
         if (model)
-          for (final s in settings)
+          for (final s in settingsFor(selected))
             if (s.selected case final value?
                 when s.kind != KernelChoiceKind.context ||
                     value != s.options.first)
@@ -217,9 +278,7 @@ class RemoteChoices extends StatelessWidget {
             : ch.kind == 'mode'
             ? l10n.composerSetMode
             : null,
-        settingsOf: model
-            ? (o) => o.id == ch.selected ? settings : const []
-            : null,
+        settingsOf: model ? settingsFor : null,
         onSelected: (o) => choose(ch.kind, o),
       );
     }

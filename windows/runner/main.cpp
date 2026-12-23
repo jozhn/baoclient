@@ -27,9 +27,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // OLE initializes apartment-threaded COM for plugins and RegisterDragDrop.
+  struct OleScope {
+    HRESULT status = ::OleInitialize(nullptr);
+    ~OleScope() {
+      if (SUCCEEDED(status)) ::OleUninitialize();
+    }
+  } ole_scope;
 
   flutter::DartProject project(L"data");
 
@@ -52,7 +56,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
   CloseHandle(singleton);
   return EXIT_SUCCESS;
 }

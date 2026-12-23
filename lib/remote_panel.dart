@@ -625,7 +625,7 @@ class _RemotePanelState extends State<RemotePanel> {
                         }
                       },
                     );
-                    return IdeListRow(
+                    final row = IdeListRow(
                       key: ValueKey(path),
                       onContextMenu: (position) => showIdeMenu(
                         context,
@@ -705,6 +705,27 @@ class _RemotePanelState extends State<RemotePanel> {
                           ],
                         );
                       },
+                    );
+                    if (node.folder) return row;
+                    return Draggable<_ProjectFileDrag>(
+                      data: (
+                        selection: selection,
+                        project: project,
+                        path: path,
+                      ),
+                      dragAnchorStrategy: pointerDragAnchorStrategy,
+                      feedback: Material(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(4),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
+                          child: Text(node.name, style: small),
+                        ),
+                      ),
+                      child: row,
                     );
                   },
                 ),

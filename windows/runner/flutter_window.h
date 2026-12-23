@@ -9,6 +9,8 @@
 
 #include "win32_window.h"
 
+class DropTarget;
+
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
  public:
@@ -32,6 +34,7 @@ class FlutterWindow : public Win32Window {
   std::string notified_id_;
   bool quitting_ = false;
   RECT screen_caption_{};
+  DropTarget* drop_target_ = nullptr;
 
   // The project to run.
   flutter::DartProject project_;

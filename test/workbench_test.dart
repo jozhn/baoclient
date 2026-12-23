@@ -54,6 +54,7 @@ import 'package:flutter_test/flutter_test.dart';
 class TestController extends Controller {
   TestController(super.store);
   int draftsStarted = 0;
+  Completer<void>? opening;
   Json? edited, chosen, stopped;
   final queueCalls = <(String, Json)>[];
   bool cancelled = true;
@@ -145,6 +146,7 @@ class TestController extends Controller {
       return {'session': 'new-$draftsStarted'};
     }
     if (method == LinkMethods.open) {
+      if (opening case final pending?) await pending.future;
       update = LinkSessionUpdate.fromJson({
         'session': params['session'],
         'context': {'used': 0, 'window': 200000},
@@ -196,6 +198,61 @@ void main() {
     });
     expect(stats!.limits.map((w) => w.utilization), [.12, .58]);
   });
+  testWidgets('new chat shortcut accepts typing without clicking the input', (
+    tester,
+  ) async {
+    final c = TestController(
+      LinkStore(File('unused'), LinkIdentity.generate()),
+    );
+    addTearDown(c.dispose);
+    await tester.runAsync(WorkbenchThemeService.instance.initialize);
+    await tester.pumpWidget(BaoApp(c, discover: false));
+    c.device = c.store.key.id;
+    c.online = true;
+    c.target = const DeviceInfo(
+      name: 'Test',
+      kind: 'windows',
+      system: 'Windows',
+    );
+    c.state = LinkState.fromJson({
+      'projects': [
+        {'id': 'p', 'name': 'Project'},
+      ],
+    });
+    await c.open('previous', 'p');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'keep this draft');
+    final previous = c.selection;
+    final opening = c.opening = Completer<void>();
+    final modifier = Platform.isMacOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await tester.sendKeyDownEvent(modifier);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await tester.sendKeyUpEvent(modifier);
+    await tester.pumpAndSettle();
+    expect(c.session, 'new-1');
+    final editor = tester.widget<EditableText>(find.byType(EditableText));
+    expect(editor.focusNode.hasPrimaryFocus, isTrue);
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+    tester.testTextInput.enterText('直接输入');
+    await tester.pump();
+    expect(c.update, isNull);
+    opening.complete();
+    await tester.pumpAndSettle();
+    expect(c.update?.session, 'new-1');
+    expect(editor.focusNode.hasPrimaryFocus, isTrue);
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+    expect(c.drafts[c.selection]!.text, '直接输入');
+    expect(c.drafts[previous]!.text, 'keep this draft');
+    editor.focusNode.unfocus();
+    await tester.pumpAndSettle();
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(editor.focusNode.hasPrimaryFocus, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('title bar navigates visited chats and keeps the remote draft', (
     tester,
   ) async {
@@ -791,7 +848,7 @@ void main() {
 
     clipboard = '';
     await paste();
-    final images = c.drafts[c.selection]!.images;
+    final images = c.drafts[c.selection]!.attachments;
     expect(images, hasLength(1));
     expect(images.single['type'], 'image/png');
     expect(base64Decode(images.single['data']), png);
@@ -923,7 +980,7 @@ void main() {
     pending.complete();
     await tester.pumpAndSettle();
     expect(images, isEmpty);
-    expect(c.drafts[c.selection]!.images, isEmpty);
+    expect(c.drafts[c.selection]!.attachments, isEmpty);
     await tester.pumpWidget(const SizedBox());
     c.dispose();
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
@@ -2116,6 +2173,13 @@ void main() {
     expect(c.draftsStarted, 1);
     expect(c.session, 'new-1');
     expect(find.byType(EditableText), findsOneWidget);
+    expect(
+      tester
+          .widget<EditableText>(find.byType(EditableText))
+          .focusNode
+          .hasPrimaryFocus,
+      isTrue,
+    );
     await tester.runAsync(() => theme.setColorTheme('Bao Light'));
     await tester.pumpAndSettle();
     await shot('draft');
@@ -2144,6 +2208,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(c.project, 'dashboard');
     expect(c.session, 'new-2');
+    expect(
+      tester
+          .widget<EditableText>(find.byType(EditableText))
+          .focusNode
+          .hasPrimaryFocus,
+      isTrue,
+    );
     final started = DateTime.now()
         .subtract(const Duration(seconds: 8))
         .millisecondsSinceEpoch;

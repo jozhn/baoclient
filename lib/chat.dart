@@ -1,10 +1,26 @@
 part of 'main.dart';
 
 class _ComposerPaste extends Action<PasteTextIntent> {
-  _ComposerPaste(this.canEdit, this.addImages);
+  _ComposerPaste(
+    this.input,
+    this.focus,
+    this.canEdit,
+    this.onInserted,
+    this.refresh,
+  );
 
+  final _ComposerInput input;
+  final FocusNode focus;
   final bool Function() canEdit;
-  final ValueChanged<List<Json>> addImages;
+  final VoidCallback onInserted, refresh;
+  bool uploading = false;
+
+  void insert(List<Json> entries, {TextSelection? at}) {
+    if (!canEdit() || entries.isEmpty) return;
+    input.insertAttachments(entries, at: at);
+    onInserted();
+    focus.requestFocus();
+  }
 
   @override
   void invoke(PasteTextIntent intent) {
@@ -14,7 +30,15 @@ class _ComposerPaste extends Action<PasteTextIntent> {
   }
 
   void paste(VoidCallback pasteText) => guard(() async {
+    if (!canEdit() || uploading) return;
+    final List<ComposerFile> files;
+    try {
+      files = await WindowControls.readPasteboardFiles();
+    } on PlatformException {
+      throw ui('无法读取剪贴板文件，请重新复制后再试。');
+    }
     if (!canEdit()) return;
+    if (files.isNotEmpty) return addFiles(files);
     final List<ImageAttachment> images;
     try {
       images = await WindowControls.readPasteboardImages();
@@ -31,7 +55,7 @@ class _ComposerPaste extends Action<PasteTextIntent> {
     if (images.any((image) => image.bytes.length > LinkLimits.image)) {
       throw ui('粘贴的单张图片不能超过 8 MB');
     }
-    addImages([
+    insert([
       for (final image in images)
         {
           'name':
@@ -192,17 +216,12 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
   late final LinkedChats links;
   late final focus = _composerFocus(input);
   late final paste = _ComposerPaste(
+    input,
+    focus,
     () => mounted && !sending && c.selection == id,
-    addImages,
+    () => setState(() => saveText(input.text)),
+    () => setState(() {}),
   );
-
-  void addImages(List<Json> added) {
-    setState(() {
-      input.insertImages(added);
-      saveText(input.text);
-    });
-    focus.requestFocus();
-  }
 
   List<String> picked = const [];
   void pick(List<String> replies) {
@@ -278,10 +297,24 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     feed.sync();
     links = LinkedChats(feed);
     c.addListener(feed.sync);
+    // Autofocus alone loses to the workbench's existing focus when a new
+    // conversation replaces the previous one in the same route.
+    if (c.project != null &&
+        c.bot == null &&
+        c.group == null &&
+        c.items.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            c.selection == id &&
+            c.items.isEmpty &&
+            c.update?.interaction == null &&
+            ModalRoute.isCurrentOf(context) == true) {
+          focus.requestFocus();
+        }
+      });
+    }
   }
 
-  List<Json> get images => draft.images;
-  final mentions = <String>[];
   bool sending = false;
   int? ref;
   String? retryId, polishing;
@@ -305,12 +338,14 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
-    saveText(text);
+    saveText(input.text);
   }
 
   void saveText(String text) {
     draft.text = text;
-    if (text.trim().isEmpty && images.isEmpty) draft.beforeIds = const [];
+    if (text.trim().isEmpty && draft.attachments.isEmpty) {
+      draft.beforeIds = const [];
+    }
     retryId = null;
   }
 
@@ -318,7 +353,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     String key,
     List<(String, UserMessageItem)> queue,
   ) async {
-    if (sending || c.selection != id) return;
+    if (sending || paste.uploading || c.selection != id) return;
     final index = queue.indexWhere((entry) => entry.$1 == key);
     final message = queue[index].$2;
     setState(() => sending = true);
@@ -344,32 +379,32 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
     focus.requestFocus();
   }
 
-  void mention(String path) {
-    mentions.add(path);
-    change('${input.text}@$path ');
-  }
+  void mention(String path) => paste.insert([
+    {'path': path},
+  ]);
 
   void send([bool now = false]) => guard(() async {
+    if (sending || paste.uploading || id != c.selection) return;
     final text = input.message.trim();
-    if (sending || id != c.selection || text.isEmpty && images.isEmpty) return;
+    final images = input.images;
+    if (text.isEmpty && images.isEmpty) return;
     setState(() => sending = true);
     retryId ??= encodeKey(randomBytes(16));
     try {
       final turn = await c.send(
         text,
         now: now,
-        images: input.attachments,
-        mentions: mentions.where((p) => text.contains('@$p')).toList(),
+        images: images,
+        mentions: input.mentions,
         ref: ref,
         requestId: retryId,
       );
       final before = draft.beforeIds;
-      images.clear();
+      draft.attachments.clear();
       saveText('');
       if (mounted) {
         input.clear();
         picked = const [];
-        mentions.clear();
         ref = null;
       }
       if (!now && turn != null && mounted && c.selection == id) {
@@ -385,54 +420,6 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
       if (mounted) setState(() => sending = false);
     }
   });
-  Future<void> attach() async {
-    final file = await openFile();
-    if (file == null || !mounted) return;
-    final ext = file.name.toLowerCase().split('.').last;
-    if (['jpg', 'jpeg', 'png', 'gif', 'webp'].contains(ext) &&
-        await file.length() <= LinkLimits.image) {
-      final bytes = await file.readAsBytes();
-      if (mounted && !sending && c.selection == id) {
-        addImages([
-          {
-            'name': file.name,
-            'data': base64Encode(bytes),
-            'type': 'image/${ext == 'jpg' ? 'jpeg' : ext}',
-          },
-        ]);
-      }
-      return;
-    }
-    if (c.group != null) throw ui('群聊仅支持 8 MB 内的图片');
-    if (!mounted ||
-        !await confirm(context, '上传到 ${c.target?.name}', file.name, ui('上传')) ||
-        !mounted) {
-      return;
-    }
-    final p = c.peer;
-    final params = {'project': ?c.project, 'bot': ?c.bot, 'name': file.name};
-    final size = await file.length();
-    Json result;
-    try {
-      result = map(
-        await p.callWithPieces(
-          LinkMethods.uploadPieces,
-          params,
-          size,
-          file.openRead(),
-        ),
-      );
-    } on LinkRemoteException catch (e) {
-      if (e.code != 'unknown' || size > LinkLimits.upload) rethrow;
-      result = map(
-        await p.call(LinkMethods.upload, {
-          ...params,
-          'data': base64Encode(await file.readAsBytes()),
-        }),
-      );
-    }
-    if (mounted && result['path'] != null) mention(result['path']);
-  }
 
   Future<void> polish() async {
     if (polishing != null) {
@@ -916,25 +903,31 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                   ),
                 ),
                 Padding(
+                  // Keep the text input connection when the first host update
+                  // adds the bottom spacer and centers the empty conversation.
+                  key: const ValueKey('chat-composer'),
                   padding: const EdgeInsets.only(top: 8),
                   child: ListenableBuilder(
                     listenable: focus,
-                    builder: (_, child) => AnimatedContainer(
-                      duration: const Duration(milliseconds: 150),
-                      decoration: BoxDecoration(
-                        color: AppColors.bubbleFill,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: focus.hasFocus
-                              ? Color.lerp(
-                                  AppColors.bubbleBorder(),
-                                  AppColors.accent,
-                                  .18,
-                                )!
-                              : AppColors.bubbleBorder(),
+                    builder: (_, child) => _ComposerDrop(
+                      paste: paste,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 150),
+                        decoration: BoxDecoration(
+                          color: AppColors.bubbleFill,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: focus.hasFocus
+                                ? Color.lerp(
+                                    AppColors.bubbleBorder(),
+                                    AppColors.accent,
+                                    .18,
+                                  )!
+                                : AppColors.bubbleBorder(),
+                          ),
                         ),
+                        child: child,
                       ),
-                      child: child,
                     ),
                     child: Column(
                       children: [
@@ -990,11 +983,17 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                           child: Row(
                             children: [
                               Expanded(child: RemoteChoices(c, focus)),
-                              tool(
-                                Codicons.attach,
-                                ui('添加附件'),
-                                sending ? null : () => guard(attach),
-                              ),
+                              if (paste.uploading)
+                                IdeHover(
+                                  message: ui('正在上传文件…'),
+                                  child: const PixelLoader.agent(),
+                                )
+                              else
+                                tool(
+                                  Codicons.attach,
+                                  ui('添加附件'),
+                                  sending ? null : () => guard(paste.pick),
+                                ),
                               if (c.project != null)
                                 tool(
                                   Codicons.mention,
@@ -1004,7 +1003,7 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                               if (c.group == null)
                                 ChatComposer.polishButton(
                                   busy: polishing != null,
-                                  enabled: !sending,
+                                  enabled: !sending && !paste.uploading,
                                   onTap: () => guard(polish),
                                 ),
                               if (u?.live == true) ...[
@@ -1027,8 +1026,8 @@ class _ChatState extends State<Chat> with TickerProviderStateMixin {
                                       streaming: u?.live == true,
                                       enabled:
                                           !sending &&
-                                          (value.text.trim().isNotEmpty ||
-                                              images.isNotEmpty),
+                                          !paste.uploading &&
+                                          value.text.trim().isNotEmpty,
                                       onSend: send,
                                       onStop: () =>
                                           guard(() => c.act(LinkMethods.stop)),

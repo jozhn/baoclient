@@ -72,6 +72,86 @@ private enum ClipboardImages {
   }
 }
 
+private final class FileDropView: NSView {
+  private let channel: FlutterMethodChannel
+  private var dragID = 0
+  private var accepting = false
+
+  init(frame: NSRect, messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "baocode/drop", binaryMessenger: messenger)
+    super.init(frame: frame)
+    autoresizingMask = [.width, .height]
+    registerForDraggedTypes([.fileURL])
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not used")
+  }
+
+  // Leave ordinary clicks and scrolling to Flutter underneath.
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  static func files(on board: NSPasteboard) -> [[String: Any]] {
+    guard board.availableType(from: [.fileURL]) != nil,
+          let urls = board.readObjects(forClasses: [NSURL.self],
+                                       options: [.urlReadingFileURLsOnly: true]) as? [URL]
+    else { return [] }
+    return urls.compactMap { url in
+      guard url.isFileURL, ["", "localhost"].contains(url.host?.lowercased() ?? ""),
+            url.path.hasPrefix("/") else { return nil }
+      let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+      let directory = info?.isDirectory == true && info?.isPackage != true
+      return ["path": url.path, "directory": directory]
+    }
+  }
+
+  private func position(_ sender: NSDraggingInfo) -> [String: Any] {
+    let point = convert(sender.draggingLocation, from: nil)
+    return ["x": Double(point.x), "y": Double(isFlipped ? point.y : bounds.height - point.y)]
+  }
+
+  private func update(_ arguments: [String: Any]) -> NSDragOperation {
+    // AppKit needs an immediate answer. Use Flutter's last one for this drag.
+    channel.invokeMethod("dragUpdate", arguments: arguments) { [weak self, dragID] answer in
+      guard let self, self.dragID == dragID else { return }
+      self.accepting = answer as? Bool ?? false
+    }
+    return accepting ? .copy : []
+  }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    dragID += 1
+    accepting = false
+    var arguments = position(sender)
+    arguments["files"] = Self.files(on: sender.draggingPasteboard)
+    return update(arguments)
+  }
+
+  override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    update(position(sender))
+  }
+
+  override func draggingExited(_ sender: NSDraggingInfo?) {
+    dragID += 1
+    accepting = false
+    channel.invokeMethod("dragExit", arguments: nil)
+  }
+
+  override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    accepting
+  }
+
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    dragID += 1
+    accepting = false
+    var arguments = position(sender)
+    let files = Self.files(on: sender.draggingPasteboard)
+    arguments["files"] = files
+    channel.invokeMethod("drop", arguments: arguments)
+    return !files.isEmpty
+  }
+}
+
 private final class ContextMenu: NSMenu {
   private var answer: FlutterResult?
   // AppKit may send the action after tracking ends. Item targets are weak.
@@ -152,6 +232,10 @@ class MainFlutterWindow: NSWindow {
 
     super.awakeFromNib()
 
+    let drops = FileDropView(frame: flutterViewController.view.frame,
+                             messenger: flutterViewController.engine.binaryMessenger)
+    content.view.addSubview(drops, positioned: .above, relativeTo: flutterViewController.view)
+
     attention = Attention(messenger: flutterViewController.engine.binaryMessenger) { [weak self] in
       self?.showClient()
     }
@@ -183,6 +267,10 @@ class MainFlutterWindow: NSWindow {
       if call.method == "canPaste" {
         let types: [NSPasteboard.PasteboardType] = [.string, .fileURL] + ClipboardImages.formats
         result(NSPasteboard.general.availableType(from: types) != nil)
+        return
+      }
+      if call.method == "readPasteboardFiles" {
+        result(FileDropView.files(on: .general))
         return
       }
       if call.method == "readPasteboardImages" {

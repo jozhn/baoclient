@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 set(BAO_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/../../.build/bao/windows/runner")
 add_executable(${BINARY_NAME} WIN32
   "${BAO_RUNNER}/clipboard_images.cpp"
+  "${BAO_RUNNER}/drop_target.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -21,6 +22,7 @@ add_executable(${BINARY_NAME} WIN32
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
+target_compile_options(${BINARY_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
 
 # Add preprocessor definitions for the build version.
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_VERSION}\"")
@@ -35,7 +37,8 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "windowscodecs.lib" "comctl32.lib" "winmm.lib" "winhttp.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "windowscodecs.lib" "comctl32.lib" "winmm.lib" "winhttp.lib"
+  "ole32.lib" "shell32.lib" "uuid.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" "${BAO_RUNNER}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

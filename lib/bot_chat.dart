@@ -230,8 +230,7 @@ extension _BotChat on _ChatState {
       if (!mounted ||
           c.selection != id ||
           sending ||
-          input.text.trim().isNotEmpty ||
-          images.isNotEmpty) {
+          input.text.trim().isNotEmpty) {
         return;
       }
       change(text);

@@ -218,9 +218,9 @@ class LinkStore implements ColorThemeStorage {
 }
 
 class ChatDraft {
-  // Each object replacement character holds one image, in document order.
+  // Each object replacement character holds an image or a remote file path.
   String text = '';
-  final images = <Json>[];
+  final attachments = <Json>[];
   // After editing a queued message, resend before the first surviving successor.
   List<String> beforeIds = const [];
 }
@@ -272,7 +272,48 @@ class Controller extends ChangeNotifier {
   LinkPath route = LinkPath.none;
   final nearby = <String, LinkAdvert>{};
   String? session, project, group, bot, creating;
-  LinkSessionUpdate? update;
+  LinkSessionUpdate? _update;
+  LinkSessionUpdate? get update => _update;
+
+  // Link v2 only reports settings for the active model. Remember each model's
+  // actual choices (including an empty list) for this open session only.
+  final _modelSettings = <String, List<LinkChoice>>{};
+  List<LinkChoice>? modelSettingsFor(String model) => _modelSettings[model];
+  set update(LinkSessionUpdate? value) {
+    if (value == null || value.session != _update?.session) {
+      _modelSettings.clear();
+      _cancelModelSwitch();
+    }
+    _update = value;
+    final model = _modelChoice?.selected;
+    if (value != null && model != null) {
+      final pending = _modelSwitch;
+      if (pending != null &&
+          model == pending.target &&
+          !pending.ready.isCompleted) {
+        pending.ready.complete();
+      }
+      _modelSettings[model] = [
+        for (final choice in value.choices)
+          if ((choice.kind == 'context' || choice.kind == 'effort') &&
+              choice.options.isNotEmpty)
+            choice,
+      ];
+    }
+  }
+
+  LinkChoice? get _modelChoice =>
+      update?.choices.where((ch) => ch.kind == 'model').firstOrNull;
+  String? get selectedModel => _modelChoice?.selected;
+  ({String target, Completer<void> ready})? _modelSwitch;
+  String? get switchingModel => _modelSwitch?.target;
+
+  void _cancelModelSwitch() {
+    final ready = _modelSwitch?.ready;
+    _modelSwitch = null;
+    if (ready != null && !ready.isCompleted) ready.complete();
+  }
+
   List<Object?> items = [];
   // Keep only text recently viewed on this connection. No chat history on disk.
   final recentText = <String, String>{};
@@ -395,6 +436,8 @@ class Controller extends ChangeNotifier {
   }
 
   void _resetConnection({required bool clear, bool keepNode = false}) {
+    _cancelModelSwitch();
+    _modelSettings.clear();
     recentText.clear();
     _epoch++;
     _retry?.cancel();
@@ -770,6 +813,66 @@ class Controller extends ChangeNotifier {
 
   Future<Json> act(String method, [Json params = const {}]) =>
       call(method, {'session': session, ...params});
+
+  // A choose acknowledgement is not a model update. Only send a setting
+  // once the session event confirms both the target and its real option ID.
+  Future<void> chooseModel(
+    String model, {
+    ({String kind, LinkOption option})? setting,
+  }) async {
+    if (!online ||
+        session == null ||
+        update?.session != session ||
+        _modelChoice?.options.any((o) => o.id == model) != true) {
+      return;
+    }
+    final switching = selectedModel != model;
+    if (!switching && setting != null && _modelSwitch != null) {
+      throw ui('正在切换模型，请稍后再设置。');
+    }
+    _cancelModelSwitch();
+    if (!switching && setting == null) {
+      await act(LinkMethods.choose, {'kind': 'model', 'option': model});
+      return;
+    }
+    if (switching) {
+      final token = _selection, origin = selection;
+      final pending = (target: model, ready: Completer<void>());
+      _modelSwitch = pending;
+      notifyListeners();
+      try {
+        await act(LinkMethods.choose, {'kind': 'model', 'option': model});
+        await pending.ready.future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => throw ui('未收到模型切换确认，未应用设置。'),
+        );
+        if (_modelSwitch != pending ||
+            !online ||
+            token != _selection ||
+            origin != selection ||
+            update?.session != session ||
+            _modelChoice?.selected != model) {
+          return;
+        }
+      } finally {
+        if (_modelSwitch == pending) {
+          _modelSwitch = null;
+          notifyListeners();
+        }
+      }
+    }
+    if (setting == null) return;
+    final (:kind, :option) = setting;
+    final choice = update!.choices.where((ch) => ch.kind == kind).firstOrNull;
+    final options = choice?.options ?? const <LinkOption>[];
+    final actual = options.where((o) => o.id == option.id).firstOrNull;
+    if (actual == null || actual.caution && !option.caution) {
+      throw ui('所选模型不支持该选项，请重新打开模型菜单查看可用设置。');
+    }
+    if (choice?.selected != actual.id || kind == 'fast') {
+      await act(LinkMethods.choose, {'kind': kind, 'option': actual.id});
+    }
+  }
 
   void _event(LinkEvent event) {
     final data = map(event.data);

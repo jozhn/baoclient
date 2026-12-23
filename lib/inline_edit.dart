@@ -60,12 +60,11 @@ class InlineMessageEditor extends StatefulWidget {
 class _InlineMessageEditorState extends State<InlineMessageEditor> {
   late final draft = _EditDraft(widget.controller, widget.index);
   late final paste = _ComposerPaste(
+    draft.input,
+    draft.focus,
     () => mounted && !busy && draft.current,
-    (images) => setState(() {
-      draft.input.insertImages(images);
-      draft.focus.requestFocus();
-      review = null;
-    }),
+    () => setState(() => review = null),
+    () => setState(() {}),
   );
   Controller get c => draft.c;
   bool busy = false;
@@ -126,9 +125,15 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
     }
   });
   void submit({bool? revert}) => guard(() async {
-    if (busy || polishing != null || c.update?.live == true) return;
+    if (busy ||
+        paste.uploading ||
+        polishing != null ||
+        c.update?.live == true) {
+      return;
+    }
     final text = draft.input.message.trimRight();
-    final images = draft.input.attachments;
+    final images = draft.input.images;
+    final mentions = draft.input.mentions;
     if (text.trim().isEmpty && images.isEmpty) return;
     final stale = zh
         ? '此消息已变化，请重新打开编辑。'
@@ -153,6 +158,7 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
         'index': draft.index,
         'text': text,
         'images': images,
+        if (mentions.isNotEmpty) 'mentions': mentions,
         'revertFiles': revert ?? false,
       });
       if (mounted) widget.close();
@@ -161,8 +167,12 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
     }
   });
   @override
-  Widget build(BuildContext context) {
-    final blocked = busy || c.update?.live == true || polishing != null;
+  Widget build(BuildContext context) =>
+      _ComposerDrop(paste: paste, child: editor(context));
+
+  Widget editor(BuildContext context) {
+    final blocked =
+        busy || paste.uploading || c.update?.live == true || polishing != null;
     return Focus(
       onKeyEvent: (_, event) {
         if (event.logicalKey == LogicalKeyboardKey.escape) {
@@ -239,10 +249,10 @@ class _InlineMessageEditorState extends State<InlineMessageEditor> {
                 ),
                 ChatComposer.polishButton(
                   busy: polishing != null,
-                  enabled: !busy && review == null,
+                  enabled: !busy && !paste.uploading && review == null,
                   onTap: polish,
                 ),
-                if (busy)
+                if (busy || paste.uploading)
                   const PixelLoader.agent()
                 else if (review == null)
                   IdeHover(

@@ -44,7 +44,10 @@ import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
 import 'package:baocode/chat/composer/kernel_option_text.dart';
 import 'package:baocode/chat/composer/composer.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart'
-    show ComposerImageChip;
+    show ComposerImageChip, ComposerTokenChip, ComposerTokenEmbed;
+import 'package:baocode/chat/composer/composer_files.dart'
+    show ComposerFile, fileReferenceText, parseFileReference;
+import 'package:baocode/chat/composer/file_drop.dart';
 import 'package:baocode/chat/widgets/image_thumbnails.dart'
     show ImageThumbnails, showImageGallery;
 import 'package:baocode/chat/widgets/hover_scroll_text.dart';
@@ -54,7 +57,7 @@ import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/composer/pickers_row.dart';
 import 'package:baocode/chat/widgets/assistant_text.dart';
 import 'package:baocode/chat/widgets/content_image.dart'
-    show ChatImage, ToolImages, toolImages;
+    show ChatImage, ToolImages, toolImages, imagePixelSize;
 import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/kernel/kernel_types.dart'
@@ -171,6 +174,7 @@ import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 
 part 'chat.dart';
 part 'composer_input.dart';
+part 'composer_files.dart';
 part 'bot_chat.dart';
 part 'group_chat.dart';
 part 'remote_interaction.dart';
@@ -194,6 +198,7 @@ part 'people.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
+    FileDrops.listen();
     if (Platform.isWindows) WindowControls.handleWindowEvents();
     if (Platform.isMacOS && kReleaseMode) {
       await WindowControls.channelFor(0)
